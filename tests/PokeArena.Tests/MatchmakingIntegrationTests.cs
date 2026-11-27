@@ -13,6 +13,8 @@ using PokeArena.Api.Data;
 using PokeArena.Api.Models;
 using PokeArena.Api.Modules.Identity.Application;
 using PokeArena.Api.Modules.Locations.Domain;
+using PokeArena.Api.Modules.Matchmaking.Application;
+using PokeArena.Api.Modules.Matchmaking.Domain;
 
 namespace PokeArena.Tests;
 
@@ -381,6 +383,85 @@ public class MatchmakingIntegrationTests(MatchmakingApiFactory factory) : IAsync
         Assert.Equal(PostgresErrorCodes.UniqueViolation, error.SqlState);
     }
 
+    // ------------------------------------------------- BLOQUEOS ENTRE INSTANCIAS ----
+    //
+    // En estas pruebas una conexión propia hace de "otra instancia" de la API y bloquea búsquedas
+    // a mano, en un orden exacto. Así el ciclo de bloqueos se forma siempre y la prueba no depende
+    // de la suerte, como sí depende ManyPlayersSearchingAtTheSameTime_NeverEndUpInTwoMatches.
+
+    // ALTERNO: se cierra un emparejamiento (la partida se creó) mientras otra solicitud bloquea las
+    // dos búsquedas en orden de Id, como LockAsync. El cierre bloquea en el mismo orden, así que
+    // espera su turno en vez de formar un ciclo: no hay bloqueo mutuo y las dos quedan con partida.
+    [Fact]
+    public async Task CompletingAPairing_WhileAnotherRequestLocksBothSearches_DoesNotDeadlock()
+    {
+        var (lower, upper, pairingId) = await factory.InsertHalfDonePairingAsync();
+        var matchId = Guid.NewGuid();
+        using var scope = factory.Services.CreateScope();
+        var repository = scope.ServiceProvider.GetRequiredService<IMatchSearchRepository>();
+
+        await RunWhileAnotherTransactionLocksAsync(lower, upper, () =>
+            repository.CompletePairingAsync(pairingId, matchId, factory.Clock.GetUtcNow(), CancellationToken.None));
+
+        var searches = await factory.GetSearchesAsync(lower, upper);
+        Assert.Equal(2, searches.Count);
+        Assert.All(searches, search =>
+        {
+            Assert.Equal(MatchSearchStatus.MatchFound, search.Status);
+            Assert.Equal(matchId, search.MatchId);
+        });
+    }
+
+    // ALTERNO: lo mismo cuando la partida no se pudo crear y las dos búsquedas vuelven a la espera.
+    [Fact]
+    public async Task ReturningAPairingToWaiting_WhileAnotherRequestLocksBothSearches_DoesNotDeadlock()
+    {
+        var (lower, upper, pairingId) = await factory.InsertHalfDonePairingAsync();
+        using var scope = factory.Services.CreateScope();
+        var repository = scope.ServiceProvider.GetRequiredService<IMatchSearchRepository>();
+
+        await RunWhileAnotherTransactionLocksAsync(lower, upper, () =>
+            repository.ReturnPairingToWaitingAsync(pairingId, "No se pudo crear la partida.", CancellationToken.None));
+
+        var searches = await factory.GetSearchesAsync(lower, upper);
+        Assert.Equal(2, searches.Count);
+        Assert.All(searches, search =>
+        {
+            Assert.Equal(MatchSearchStatus.Waiting, search.Status);
+            Assert.Null(search.PairingId);
+            Assert.Equal("No se pudo crear la partida.", search.Notice);
+        });
+    }
+
+    // ALTERNO: si aun así PostgreSQL cancela un intento de emparejar para deshacer un bloqueo
+    // mutuo, la consulta responde con el estado actual de la búsqueda (no con un error 500) y la
+    // siguiente consulta lo vuelve a intentar. Ninguna operación del módulo bloquea en orden
+    // inverso: aquí la "otra instancia" lo hace a propósito para forzar el ciclo.
+    [Fact]
+    public async Task WhenPostgresCancelsAPairingAttemptToBreakADeadlock_TheCheckAnswersWithTheCurrentState()
+    {
+        var player = await NewPlayerAsync();
+        var searchId = (await ReadAsync(await SearchAsync(player, player.DeckId))).GetProperty("searchId").GetGuid();
+
+        // Un rival que solo existe en la fila. Su Id es mayor que el de cualquier búsqueda real,
+        // así que el emparejamiento lo bloquea de segundo.
+        var rivalId = await factory.InsertOpenSearchAsync(
+            Guid.NewGuid(), "Ranked", Guid.Parse("ffffffff-ffff-7fff-bfff-ffffffffffff"));
+
+        // La otra instancia bloquea al rival. La consulta bloquea la búsqueda del jugador y espera
+        // al rival. La otra instancia pide entonces la búsqueda del jugador: cada una espera a la
+        // otra. PostgreSQL cancela a la que esperaba desde antes, que es la consulta.
+        var response = await RunWhileAnotherTransactionLocksAsync(rivalId, searchId, () =>
+            player.Client.GetAsync("/api/me/match-search"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("Waiting", (await ReadAsync(response)).GetProperty("status").GetString());
+        var searches = await factory.GetSearchesAsync(searchId, rivalId);
+        Assert.Equal(2, searches.Count);
+        Assert.All(searches, search => Assert.Equal(MatchSearchStatus.Waiting, search.Status));
+        Assert.Empty(await factory.GetMatchesAsync());
+    }
+
     // -------------------------------------------------------------------- AYUDAS ----
 
     public sealed record TestPlayer(
@@ -459,6 +540,42 @@ public class MatchmakingIntegrationTests(MatchmakingApiFactory factory) : IAsync
         var problem = await ReadAsync(response);
         Assert.Equal(code, problem.GetProperty("code").GetString());
         return problem;
+    }
+
+    // "Otra instancia" en una conexión propia, con la operación de la prueba en medio:
+    // 1. bloquea la búsqueda first;
+    // 2. arranca la operación y espera a que quede esperando un bloqueo;
+    // 3. bloquea la búsqueda second y confirma, lo que suelta las dos.
+    // Devuelve lo que devolvió la operación.
+    private async Task<T> RunWhileAnotherTransactionLocksAsync<T>(Guid first, Guid second, Func<Task<T>> operation)
+    {
+        await using var connection = await factory.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        await LockSearchAsync(connection, transaction, first);
+
+        var running = operation();
+        await factory.WaitUntilAConnectionWaitsForALockAsync();
+
+        await LockSearchAsync(connection, transaction, second);
+        await transaction.CommitAsync();
+        return await running.WaitAsync(TimeSpan.FromSeconds(15));
+    }
+
+    private Task RunWhileAnotherTransactionLocksAsync(Guid first, Guid second, Func<Task> operation) =>
+        RunWhileAnotherTransactionLocksAsync(first, second, async () =>
+        {
+            await operation();
+            return true;
+        });
+
+    private static async Task LockSearchAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid searchId)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT 1 FROM match_searches WHERE \"Id\" = @id FOR UPDATE",
+            connection,
+            transaction);
+        command.Parameters.AddWithValue("id", searchId);
+        await command.ExecuteNonQueryAsync();
     }
 }
 
@@ -576,16 +693,66 @@ public sealed class MatchmakingApiFactory : WebApplicationFactory<Program>, IAsy
     public Task SetLocationsAvailableAsync(bool available) =>
         ExecuteSqlAsync("UPDATE locations SET \"IsAvailable\" = {0}", available);
 
-    // Inserta una búsqueda abierta directo en la tabla (para probar otro contexto y el índice).
-    public async Task<Guid> InsertOpenSearchAsync(Guid playerId, string context)
+    // Inserta una búsqueda abierta directo en la tabla (para probar otro contexto, el índice y los
+    // bloqueos). Las pruebas de bloqueos indican el Id, porque de él depende el orden en que se
+    // bloquean las filas.
+    public async Task<Guid> InsertOpenSearchAsync(Guid playerId, string context, Guid? id = null)
     {
-        var id = Guid.NewGuid();
+        var searchId = id ?? Guid.NewGuid();
         await ExecuteSqlAsync(
             "INSERT INTO match_searches (\"Id\", \"PlayerId\", \"Context\", \"DeckId\", \"DeckCardIds\", \"Elo\", " +
             "\"Status\", \"CreatedAt\", \"LastSeenAt\") " +
             "VALUES ({0}, {1}, {2}, {3}, '[]'::jsonb, 0, 'Waiting', now(), now() + interval '1 hour')",
-            id, playerId, context, Guid.NewGuid());
-        return id;
+            searchId, playerId, context, Guid.NewGuid());
+        return searchId;
+    }
+
+    // Las dos búsquedas de un emparejamiento a medias (en Pairing, con el mismo PairingId), con Id
+    // fijos: Lower < Upper. La de Id mayor se inserta primero, así queda antes en la tabla y un
+    // UPDATE que la recorre la bloquea primero: el orden inverso al de LockAsync.
+    public async Task<(Guid Lower, Guid Upper, Guid PairingId)> InsertHalfDonePairingAsync()
+    {
+        var lower = Guid.Parse("00000000-0000-7000-8000-000000000001");
+        var upper = Guid.Parse("00000000-0000-7000-8000-000000000002");
+        var pairingId = Guid.NewGuid();
+        foreach (var id in new[] { upper, lower })
+            await ExecuteSqlAsync(
+                "INSERT INTO match_searches (\"Id\", \"PlayerId\", \"Context\", \"DeckId\", \"DeckCardIds\", \"Elo\", " +
+                "\"Status\", \"CreatedAt\", \"LastSeenAt\", \"PairingId\", \"PairedAt\") " +
+                "VALUES ({0}, {1}, 'Ranked', {2}, '[]'::jsonb, 0, 'Pairing', now(), now(), {3}, now())",
+                id, Guid.NewGuid(), Guid.NewGuid(), pairingId);
+        return (lower, upper, pairingId);
+    }
+
+    public async Task<List<MatchSearch>> GetSearchesAsync(params Guid[] ids)
+    {
+        using var scope = Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<PokeArenaDbContext>();
+        return await db.MatchSearches.AsNoTracking().Where(search => ids.Contains(search.Id)).ToListAsync();
+    }
+
+    // Conexión propia a la base de pruebas, para que una prueba haga de "otra instancia".
+    public async Task<NpgsqlConnection> OpenConnectionAsync()
+    {
+        var connection = new NpgsqlConnection(ConnectionString);
+        await connection.OpenAsync();
+        return connection;
+    }
+
+    // Espera (hasta 10 s) a que alguna conexión a la base de pruebas quede esperando un bloqueo.
+    public async Task WaitUntilAConnectionWaitsForALockAsync()
+    {
+        await using var connection = await OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            connection);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while ((long)(await command.ExecuteScalarAsync())! == 0)
+        {
+            if (DateTime.UtcNow > deadline)
+                throw new TimeoutException("Ninguna conexión quedó esperando un bloqueo.");
+            await Task.Delay(20);
+        }
     }
 
     public async Task<int> CountSearchesAsync(Guid playerId)

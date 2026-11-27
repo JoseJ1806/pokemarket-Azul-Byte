@@ -18,10 +18,15 @@ namespace PokeArena.Api.Modules.Matchmaking.Application;
 //    idempotencia del emparejamiento.
 // 3. CERRAR: si la partida se creó, las dos búsquedas pasan a MatchFound con su id; si no, las
 //    dos vuelven a Waiting con el motivo. Nunca queda un jugador con partida y el otro sin ella.
+//    Las dos filas se bloquean en el mismo orden de Id que en el paso 1.
 //
 // Si la instancia se cae entre el paso 1 y el 3, las búsquedas quedan en Pairing. La siguiente
 // consulta de cualquiera de los dos, pasados 10 segundos, repite los pasos 2 y 3 con la misma
 // llave: o recupera la partida ya creada o la crea por primera vez.
+//
+// Como todos bloquean en orden de Id, dos solicitudes no deberían esperarse mutuamente. Si
+// PostgreSQL igual cancela el paso 1 por un bloqueo mutuo, no se cambió nada: se responde con el
+// estado actual de la búsqueda y la siguiente consulta lo vuelve a intentar.
 public sealed class MatchmakingPairing(
     IMatchSearchRepository searches,
     IPairedMatchStarter matchStarter,
@@ -31,83 +36,22 @@ public sealed class MatchmakingPairing(
     // markSeen indica que el jugador está consultando: renueva su última consulta.
     public async Task<MatchSearch?> ProcessAsync(Guid searchId, bool markSeen, CancellationToken cancellationToken)
     {
-        var now = clock.GetUtcNow();
-        PairedMatchRequest? request = null;
         MatchSearch? search;
-
-        // PASO 1. EMPAREJAR (o preparar el reintento de un emparejamiento a medias).
-        await using (var scope = await searches.BeginPairingScopeAsync(searchId, cancellationToken))
+        PairedMatchRequest? request;
+        try
         {
-            var snapshot = scope.Snapshot;
-            if (snapshot is null || !snapshot.IsOpen)
-                return snapshot;
-
-            // Se elige rival con lo leído, sin bloquear. Después se bloquean las dos filas y se
-            // vuelve a comprobar todo, porque otra instancia pudo cambiarlas mientras tanto.
-            MatchSearch? candidate = null;
-            if (snapshot.Status == MatchSearchStatus.Waiting && !snapshot.IsInactive(now))
-                candidate = await scope.FindCandidateAsync(snapshot, now, cancellationToken);
-
-            var ids = candidate is null ? new[] { searchId } : new[] { searchId, candidate.Id };
-            var locked = await scope.LockAsync(ids, cancellationToken);
-            search = locked.SingleOrDefault(item => item.Id == searchId);
-            var rival = candidate is null ? null : locked.SingleOrDefault(item => item.Id == candidate.Id);
-            if (search is null)
-                return null;
-
-            if (search.Status == MatchSearchStatus.Waiting)
-            {
-                if (search.IsInactive(now))
-                {
-                    // Dejó de consultar: queda fuera de la búsqueda y nunca se empareja (#128).
-                    search.Expire(now);
-                    await scope.CommitAsync(cancellationToken);
-                    return search;
-                }
-
-                if (markSeen)
-                    search.Touch(now);
-
-                // El rival sigue en espera y activo (pudo emparejarse, salir o vencer).
-                if (rival is not null && rival.Status == MatchSearchStatus.Waiting && !rival.IsInactive(now))
-                {
-                    var pairingId = Guid.CreateVersion7();
-                    search.BeginPairing(pairingId, now);
-                    rival.BeginPairing(pairingId, now);
-                    request = BuildRequest(pairingId, search, rival);
-                }
-
-                await scope.CommitAsync(cancellationToken);
-            }
-            else if (search.Status == MatchSearchStatus.Pairing)
-            {
-                if (markSeen)
-                    search.Touch(now);
-
-                // Otra solicitud ya está creando la partida. Solo se reintenta si el
-                // emparejamiento lleva demasiado tiempo sin cerrarse.
-                if (search.PairedAt is { } pairedAt && now - pairedAt >= MatchmakingRules.PairingRetryAfter)
-                {
-                    var partner = await scope.FindPartnerAsync(search, cancellationToken);
-                    if (partner is null)
-                    {
-                        search.ReturnToWaiting("No se pudo completar el emparejamiento. Sigues en la búsqueda.");
-                    }
-                    else
-                    {
-                        search.BeginPairing(search.PairingId!.Value, now);
-                        request = BuildRequest(search.PairingId.Value, search, partner);
-                    }
-                }
-
-                await scope.CommitAsync(cancellationToken);
-            }
-            else
-            {
-                // Mientras se esperaba el bloqueo, la búsqueda encontró partida, se canceló o
-                // expiró: no hay nada que hacer.
-                return search;
-            }
+            (search, request) = await PairAsync(searchId, markSeen, cancellationToken);
+        }
+        catch (MatchSearchDeadlockException exception)
+        {
+            // PostgreSQL canceló este intento para deshacer un bloqueo mutuo con otra solicitud.
+            // Su transacción se deshizo entera: se responde con el estado actual (no un error 500)
+            // y la siguiente consulta lo vuelve a intentar.
+            logger.LogWarning(
+                exception,
+                "Búsqueda {SearchId}: PostgreSQL canceló el emparejamiento por un bloqueo mutuo. Se reintenta en la siguiente consulta.",
+                searchId);
+            return await searches.FindAsync(searchId, cancellationToken);
         }
 
         // Sin rival por ahora: la búsqueda queda como se guardó en el paso 1.
@@ -118,6 +62,92 @@ public sealed class MatchmakingPairing(
         // búsqueda, porque el paso 3 la cambió en la base de datos.
         await FinishPairingAsync(request, cancellationToken);
         return await searches.FindAsync(searchId, cancellationToken);
+    }
+
+    // PASO 1. EMPAREJAR (o preparar el reintento de un emparejamiento a medias), en una
+    // transacción. Devuelve la búsqueda como quedó y, si hay que crear la partida, lo que se le
+    // pide al módulo Partida.
+    private async Task<(MatchSearch? Search, PairedMatchRequest? Request)> PairAsync(
+        Guid searchId,
+        bool markSeen,
+        CancellationToken cancellationToken)
+    {
+        var now = clock.GetUtcNow();
+        await using var scope = await searches.BeginPairingScopeAsync(searchId, cancellationToken);
+
+        var snapshot = scope.Snapshot;
+        if (snapshot is null || !snapshot.IsOpen)
+            return (snapshot, null);
+
+        // Se elige rival con lo leído, sin bloquear. Después se bloquean las dos filas y se
+        // vuelve a comprobar todo, porque otra instancia pudo cambiarlas mientras tanto.
+        MatchSearch? candidate = null;
+        if (snapshot.Status == MatchSearchStatus.Waiting && !snapshot.IsInactive(now))
+            candidate = await scope.FindCandidateAsync(snapshot, now, cancellationToken);
+
+        var ids = candidate is null ? new[] { searchId } : new[] { searchId, candidate.Id };
+        var locked = await scope.LockAsync(ids, cancellationToken);
+        var search = locked.SingleOrDefault(item => item.Id == searchId);
+        var rival = candidate is null ? null : locked.SingleOrDefault(item => item.Id == candidate.Id);
+        if (search is null)
+            return (null, null);
+
+        PairedMatchRequest? request = null;
+        if (search.Status == MatchSearchStatus.Waiting)
+        {
+            if (search.IsInactive(now))
+            {
+                // Dejó de consultar: queda fuera de la búsqueda y nunca se empareja (#128).
+                search.Expire(now);
+                await scope.CommitAsync(cancellationToken);
+                return (search, null);
+            }
+
+            if (markSeen)
+                search.Touch(now);
+
+            // El rival sigue en espera y activo (pudo emparejarse, salir o vencer).
+            if (rival is not null && rival.Status == MatchSearchStatus.Waiting && !rival.IsInactive(now))
+            {
+                var pairingId = Guid.CreateVersion7();
+                search.BeginPairing(pairingId, now);
+                rival.BeginPairing(pairingId, now);
+                request = BuildRequest(pairingId, search, rival);
+            }
+
+            await scope.CommitAsync(cancellationToken);
+        }
+        else if (search.Status == MatchSearchStatus.Pairing)
+        {
+            if (markSeen)
+                search.Touch(now);
+
+            // Otra solicitud ya está creando la partida. Solo se reintenta si el
+            // emparejamiento lleva demasiado tiempo sin cerrarse.
+            if (search.PairedAt is { } pairedAt && now - pairedAt >= MatchmakingRules.PairingRetryAfter)
+            {
+                var partner = await scope.FindPartnerAsync(search, cancellationToken);
+                if (partner is null)
+                {
+                    search.ReturnToWaiting("No se pudo completar el emparejamiento. Sigues en la búsqueda.");
+                }
+                else
+                {
+                    search.BeginPairing(search.PairingId!.Value, now);
+                    request = BuildRequest(search.PairingId.Value, search, partner);
+                }
+            }
+
+            await scope.CommitAsync(cancellationToken);
+        }
+        else
+        {
+            // Mientras se esperaba el bloqueo, la búsqueda encontró partida, se canceló o
+            // expiró: no hay nada que hacer.
+            return (search, null);
+        }
+
+        return (search, request);
     }
 
     private async Task FinishPairingAsync(PairedMatchRequest request, CancellationToken cancellationToken)
@@ -144,7 +174,10 @@ public sealed class MatchmakingPairing(
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             // Las dos búsquedas quedan en Pairing y se reintenta en una consulta posterior.
-            logger.LogError(exception, "Emparejamiento {PairingId}: falla al crear la partida.", request.PairingId);
+            logger.LogError(
+                exception,
+                "Emparejamiento {PairingId}: falla al crear la partida o al cerrar el emparejamiento.",
+                request.PairingId);
         }
     }
 

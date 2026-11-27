@@ -78,10 +78,12 @@ public interface IMatchSearchRepository
     // Abre la transacción del emparejamiento y lee la búsqueda (todavía sin bloquearla).
     Task<IPairingScope> BeginPairingScopeAsync(Guid searchId, CancellationToken cancellationToken);
 
-    // La partida se creó: las dos búsquedas del emparejamiento pasan a MatchFound.
+    // La partida se creó: las dos búsquedas del emparejamiento pasan a MatchFound. Antes de
+    // cambiarlas las bloquea en orden de Id, igual que IPairingScope.LockAsync.
     Task CompletePairingAsync(Guid pairingId, Guid matchId, DateTimeOffset now, CancellationToken cancellationToken);
 
-    // La partida no se creó: las dos búsquedas vuelven a Waiting con el motivo.
+    // La partida no se creó: las dos búsquedas vuelven a Waiting con el motivo. Mismo orden de
+    // bloqueo que CompletePairingAsync.
     Task ReturnPairingToWaitingAsync(Guid pairingId, string reason, CancellationToken cancellationToken);
 }
 
@@ -113,8 +115,9 @@ public interface IPairingScope : IAsyncDisposable
     Task<MatchSearch?> FindCandidateAsync(MatchSearch search, DateTimeOffset now, CancellationToken cancellationToken);
 
     // Bloquea esas búsquedas (SELECT ... FOR UPDATE) SIEMPRE en orden de Id y las devuelve con
-    // sus valores actuales. Por el orden fijo, dos emparejamientos simultáneos nunca se bloquean
-    // entre sí: el segundo espera al primero y luego ve el estado nuevo.
+    // sus valores actuales. Cerrar un emparejamiento usa el mismo orden, así que dos solicitudes
+    // simultáneas nunca se bloquean entre sí: la segunda espera a la primera y luego ve el estado
+    // nuevo. Si PostgreSQL igual cancela el bloqueo, lanza MatchSearchDeadlockException.
     Task<IReadOnlyList<MatchSearch>> LockAsync(IReadOnlyCollection<Guid> searchIds, CancellationToken cancellationToken);
 
     // La otra búsqueda del mismo emparejamiento (sin bloquearla).
@@ -130,3 +133,10 @@ public sealed class OpenSearchAlreadyExistsException(Guid playerId, Exception in
 {
     public Guid PlayerId { get; } = playerId;
 }
+
+// PostgreSQL canceló la operación para deshacer un bloqueo mutuo con otra transacción (error
+// 40P01). La transacción se deshizo entera, así que no cambió nada y se puede volver a intentar.
+// Como todas las operaciones del módulo bloquean las búsquedas en orden de Id, no debería pasar:
+// es la segunda barrera (ADR-007).
+public sealed class MatchSearchDeadlockException(Exception innerException)
+    : Exception("PostgreSQL canceló la operación por un bloqueo mutuo con otra transacción.", innerException);

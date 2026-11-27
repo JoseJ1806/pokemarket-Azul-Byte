@@ -15,7 +15,11 @@ namespace PokeArena.Api.Modules.Matchmaking.Infrastructure;
 //   índice único parcial IX_match_searches_PlayerId (solo filas Waiting o Pairing).
 // - Emparejar es atómico: las dos filas se bloquean con FOR UPDATE, siempre en orden de Id, y
 //   se vuelve a comprobar que siguen en espera. Si otra instancia emparejó antes a alguno de los
-//   dos, esta lo ve y no los empareja. El orden fijo evita bloqueos mutuos entre instancias.
+//   dos, esta lo ve y no los empareja.
+// - Cerrar el emparejamiento también bloquea las dos filas en orden de Id antes de cambiarlas.
+//   Con un solo orden para todos, dos instancias nunca se esperan mutuamente (bloqueo mutuo). Si
+//   PostgreSQL igual cancela una operación por un bloqueo mutuo (error 40P01), se avisa con
+//   MatchSearchDeadlockException.
 // - Los vencimientos comparan marcas de tiempo guardadas en la tabla, así que cualquier
 //   instancia da la misma respuesta (RNF-INT-08).
 public sealed class EfMatchSearchRepository(PokeArenaDbContext db) : IMatchSearchRepository
@@ -68,24 +72,23 @@ public sealed class EfMatchSearchRepository(PokeArenaDbContext db) : IMatchSearc
         }
     }
 
-    public async Task CompletePairingAsync(
+    public Task CompletePairingAsync(
         Guid pairingId,
         Guid matchId,
         DateTimeOffset now,
-        CancellationToken cancellationToken)
-    {
-        // Las dos búsquedas del emparejamiento en una sola sentencia: las dos o ninguna.
-        await db.Database.ExecuteSqlInterpolatedAsync(
+        CancellationToken cancellationToken) =>
+        ClosePairingAsync(
+            pairingId,
             $@"UPDATE match_searches
                SET ""Status"" = 'MatchFound', ""MatchId"" = {matchId}, ""ClosedAt"" = {now}, ""Notice"" = NULL
                WHERE ""PairingId"" = {pairingId} AND ""Status"" = 'Pairing'",
             cancellationToken);
-    }
 
-    public async Task ReturnPairingToWaitingAsync(Guid pairingId, string reason, CancellationToken cancellationToken)
+    public Task ReturnPairingToWaitingAsync(Guid pairingId, string reason, CancellationToken cancellationToken)
     {
         var notice = reason.Length > MaxNoticeLength ? reason[..MaxNoticeLength] : reason;
-        await db.Database.ExecuteSqlInterpolatedAsync(
+        return ClosePairingAsync(
+            pairingId,
             $@"UPDATE match_searches
                SET ""Status"" = 'Waiting', ""PairingId"" = NULL, ""PairedAt"" = NULL, ""Notice"" = {notice}
                WHERE ""PairingId"" = {pairingId} AND ""Status"" = 'Pairing'",
@@ -94,6 +97,38 @@ public sealed class EfMatchSearchRepository(PokeArenaDbContext db) : IMatchSearc
 
     // Mismo largo que la columna Notice (PokeArenaDbContext).
     public const int MaxNoticeLength = 300;
+
+    // Cierra un emparejamiento en una transacción: las dos búsquedas cambian juntas o ninguna.
+    //
+    // Primero bloquea las dos filas EN ORDEN DE ID, igual que LockAsync, y después las cambia. Un
+    // UPDATE solo las bloquearía en el orden en que las encuentra en la tabla, que puede ser el
+    // inverso. Si en ese momento otra solicitud tiene la de Id menor y espera la de Id mayor, cada
+    // una espera a la otra y PostgreSQL cancela una de las dos (bloqueo mutuo).
+    private async Task ClosePairingAsync(Guid pairingId, FormattableString update, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $@"SELECT ""Id"" FROM match_searches
+                   WHERE ""PairingId"" = {pairingId} AND ""Status"" = 'Pairing'
+                   ORDER BY ""Id""
+                   FOR UPDATE",
+                cancellationToken);
+            await db.Database.ExecuteSqlInterpolatedAsync(update, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch (Exception exception) when (IsDeadlock(exception))
+        {
+            throw new MatchSearchDeadlockException(exception);
+        }
+    }
+
+    // PostgreSQL deshizo un bloqueo mutuo cancelando esta transacción (40P01). EF Core entrega el
+    // error tal cual en consultas y sentencias, y envuelto en DbUpdateException al guardar.
+    private static bool IsDeadlock(Exception exception) =>
+        exception is PostgresException { SqlState: PostgresErrorCodes.DeadlockDetected }
+        || exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.DeadlockDetected };
 
     private sealed class PlayerScope(
         PokeArenaDbContext db,
@@ -184,12 +219,19 @@ public sealed class EfMatchSearchRepository(PokeArenaDbContext db) : IMatchSearc
         {
             // PostgreSQL bloquea las filas en el orden del ORDER BY: siempre por Id.
             var ids = searchIds.Distinct().ToArray();
-            return await db.MatchSearches
-                .FromSqlInterpolated($@"SELECT * FROM match_searches
-                    WHERE ""Id"" = ANY({ids})
-                    ORDER BY ""Id""
-                    FOR UPDATE")
-                .ToListAsync(cancellationToken);
+            try
+            {
+                return await db.MatchSearches
+                    .FromSqlInterpolated($@"SELECT * FROM match_searches
+                        WHERE ""Id"" = ANY({ids})
+                        ORDER BY ""Id""
+                        FOR UPDATE")
+                    .ToListAsync(cancellationToken);
+            }
+            catch (Exception exception) when (IsDeadlock(exception))
+            {
+                throw new MatchSearchDeadlockException(exception);
+            }
         }
 
         public Task<MatchSearch?> FindPartnerAsync(MatchSearch mine, CancellationToken cancellationToken) =>
@@ -202,8 +244,15 @@ public sealed class EfMatchSearchRepository(PokeArenaDbContext db) : IMatchSearc
 
         public async Task CommitAsync(CancellationToken cancellationToken)
         {
-            await db.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+            }
+            catch (Exception exception) when (IsDeadlock(exception))
+            {
+                throw new MatchSearchDeadlockException(exception);
+            }
         }
 
         public async ValueTask DisposeAsync()
