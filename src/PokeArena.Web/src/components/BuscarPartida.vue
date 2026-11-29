@@ -33,7 +33,10 @@ const deckId = ref("");
 const busqueda = ref(null); // la búsqueda más reciente tal como la devuelve la API
 const haySesion = ref(true);
 const enviando = ref(false);
-const error = ref("");
+const error = ref(""); // por qué la API rechazó cargar, buscar o salir
+// Fallo de la consulta periódica (por ejemplo, sin conexión). Va aparte de 'error' porque se
+// borra solo en cuanto la API vuelve a responder (ver mostrar).
+const errorConsulta = ref("");
 let temporizador = null;
 
 const enEspera = computed(() => busqueda.value?.status === "Waiting");
@@ -69,8 +72,11 @@ function iniciarConsultas() {
   temporizador = setInterval(consultar, segundos * 1000);
 }
 
+// Muestra lo que respondió la API. Solo se llama con una respuesta, así que la API volvió a
+// responder y el aviso de una consulta fallida ya no aplica.
 function mostrar(nueva) {
   busqueda.value = nueva;
+  errorConsulta.value = "";
   if (nueva?.status === "Waiting") {
     // La lista muestra el deck con el que se está buscando.
     deckId.value = nueva.deckId;
@@ -85,17 +91,20 @@ async function consultar() {
     mostrar(await consultarBusqueda());
   } catch (e) {
     // Un fallo de red no cancela la búsqueda: se vuelve a intentar en la próxima consulta.
-    error.value = e.message;
+    errorConsulta.value = `${e.message} Se vuelve a intentar en unos segundos.`;
   }
 }
 
 async function cargar() {
   detenerConsultas();
   error.value = "";
+  errorConsulta.value = "";
   try {
     decks.value = await listarMisDecks();
     haySesion.value = true;
-    if (deckId.value === "" && decks.value.length > 0) deckId.value = decks.value[0].id;
+    // Si el deck elegido no está en la lista (por ejemplo, se inició sesión con otra cuenta),
+    // se elige el primero.
+    if (!decks.value.some((d) => d.id === deckId.value)) deckId.value = decks.value[0]?.id ?? "";
     // Si el jugador ya tenía una búsqueda (por ejemplo, recargó la página), se retoma.
     mostrar(await consultarBusqueda());
   } catch (e) {
@@ -179,6 +188,7 @@ watch(() => props.versionToken, cargar);
     </form>
 
     <p v-if="error" class="mensaje-error">{{ error }}</p>
+    <p v-if="errorConsulta" class="mensaje-error">{{ errorConsulta }}</p>
 
     <div v-if="busqueda" class="estado" aria-live="polite">
       <p>
