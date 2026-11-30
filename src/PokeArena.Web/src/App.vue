@@ -85,6 +85,14 @@ function alEncontrarPartida() {
   pantalla.value = "emparejamiento";
 }
 
+// Sprint 3: un contador que sube cada vez que "Armar deck" guarda un deck. "Buscar partida" lo
+// vigila y vuelve a pedir su lista de decks, así el deck nuevo aparece sin recargar la página.
+const versionDecks = ref(0);
+
+function alCrearDeck() {
+  versionDecks.value++;
+}
+
 function etiquetaDe(p) {
   return p.id === "emparejamiento" && enPartida.value ? "Partida en curso" : p.etiqueta;
 }
@@ -139,11 +147,12 @@ function etiquetaDe(p) {
     <CatalogoJugador :version-token="versionToken" />
   </section>
   <section v-show="pantalla === 'deck'">
-    <ArmarDeck :version-token="versionToken" />
+    <ArmarDeck :version-token="versionToken" @deck-creado="alCrearDeck" />
   </section>
   <section v-show="pantalla === 'emparejamiento'">
     <BuscarPartida
       :version-token="versionToken"
+      :version-decks="versionDecks"
       @partida-terminada="alTerminarPartida"
       @partida-encontrada="alEncontrarPartida"
       @en-partida="enPartida = $event"

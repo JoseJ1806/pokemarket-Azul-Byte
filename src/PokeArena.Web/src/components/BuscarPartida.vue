@@ -33,6 +33,9 @@ const props = defineProps({
   // App.vue sube este número cada vez que cambia el token guardado (inicio o cierre de
   // sesión). Al cambiar, se vuelve a pedir todo.
   versionToken: { type: Number, default: 0 },
+  // App.vue sube este número cada vez que "Armar deck" guarda un deck nuevo. Al cambiar, se
+  // vuelve a pedir solo la lista de decks, sin tocar la búsqueda ni la partida en curso.
+  versionDecks: { type: Number, default: 0 },
 });
 
 // - partida-terminada: una partida terminó (para refrescar cubos, Elo y colección).
@@ -122,16 +125,30 @@ async function consultar() {
   }
 }
 
+// Pide los decks del jugador. Si el deck elegido no está en la lista (por ejemplo, se inició
+// sesión con otra cuenta), se elige el primero.
+async function cargarDecks() {
+  decks.value = await listarMisDecks();
+  if (!decks.value.some((d) => d.id === deckId.value)) deckId.value = decks.value[0]?.id ?? "";
+}
+
+// Se guardó un deck nuevo en "Armar deck": solo se actualiza la lista. La búsqueda abierta o
+// la partida en curso siguen igual.
+async function recargarDecks() {
+  try {
+    await cargarDecks();
+  } catch (e) {
+    error.value = e.message;
+  }
+}
+
 async function cargar() {
   detenerConsultas();
   error.value = "";
   errorConsulta.value = "";
   try {
-    decks.value = await listarMisDecks();
+    await cargarDecks();
     haySesion.value = true;
-    // Si el deck elegido no está en la lista (por ejemplo, se inició sesión con otra cuenta),
-    // se elige el primero.
-    if (!decks.value.some((d) => d.id === deckId.value)) deckId.value = decks.value[0]?.id ?? "";
     // Si el jugador ya tenía una búsqueda o una partida (por ejemplo, recargó la página), se retoma.
     mostrar(await consultarBusqueda());
   } catch (e) {
@@ -189,6 +206,7 @@ watch(enPartida, (valor) => emit("en-partida", valor), { immediate: true });
 onMounted(cargar);
 onUnmounted(detenerConsultas);
 watch(() => props.versionToken, cargar);
+watch(() => props.versionDecks, recargarDecks);
 </script>
 
 <template>
