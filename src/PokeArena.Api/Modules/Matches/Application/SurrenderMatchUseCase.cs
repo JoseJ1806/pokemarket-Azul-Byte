@@ -24,10 +24,14 @@ namespace PokeArena.Api.Modules.Matches.Application;
 //
 // El azar viene de IRandomSource, el mismo puerto que usa la colección inicial: en producción
 // es el generador criptográfico del sistema y en las pruebas un doble controlado.
+//
+// La respuesta es la misma que la de Consultar la partida (MatchViewReader): el resultado y el
+// tablero tal como quedó al rendirse.
 public sealed class SurrenderMatchUseCase(
     IMatchResultRepository matches,
     IRandomSource random,
-    TimeProvider clock)
+    TimeProvider clock,
+    MatchViewReader views)
 {
     public async Task<SurrenderMatchResult> ExecuteAsync(
         string? subject,
@@ -51,7 +55,7 @@ public sealed class SurrenderMatchUseCase(
             var surrenderedBefore =
                 match.FinishReason == MatchRules.SurrenderReason && match.LoserPlayerId == playerId;
             return surrenderedBefore
-                ? new SurrenderMatchResult(await ViewAsync(match, playerId, cancellationToken), true, null)
+                ? new SurrenderMatchResult(await views.ReadAsync(match, playerId, cancellationToken), true, null)
                 : Failed(MatchErrors.AlreadyFinished(match, playerId));
         }
 
@@ -63,7 +67,7 @@ public sealed class SurrenderMatchUseCase(
         match.Surrender(playerId, reward, clock.GetUtcNow());
         await scope.CommitAsync(cancellationToken);
 
-        return new SurrenderMatchResult(await ViewAsync(match, playerId, cancellationToken), false, null);
+        return new SurrenderMatchResult(await views.ReadAsync(match, playerId, cancellationToken), false, null);
     }
 
     private async Task<WinnerReward> DrawRewardAsync(
@@ -80,14 +84,6 @@ public sealed class SurrenderMatchUseCase(
         return await scope.PlayerOwnsCardAsync(winnerId, cardId, cancellationToken)
             ? WinnerReward.CubesInstead()
             : WinnerReward.Card(cardId);
-    }
-
-    private async Task<MatchView> ViewAsync(Match match, Guid playerId, CancellationToken cancellationToken)
-    {
-        var card = match.RewardCardId is { } cardId
-            ? await matches.FindCardAsync(cardId, cancellationToken)
-            : null;
-        return MatchView.From(match, playerId, card);
     }
 
     private static SurrenderMatchResult Failed(DomainError error) => new(null, false, error);

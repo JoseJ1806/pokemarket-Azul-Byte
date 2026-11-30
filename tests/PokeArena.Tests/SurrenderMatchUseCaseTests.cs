@@ -114,7 +114,11 @@ public sealed class SurrenderMatchUseCaseTests
     }
 
     private static SurrenderMatchUseCase NewUseCase(FakeRepository repository, params int[] randomNumbers) =>
-        new(repository, new FixedRandom(randomNumbers), TimeProvider.System);
+        new(
+            repository,
+            new FixedRandom(randomNumbers),
+            TimeProvider.System,
+            new MatchViewReader(repository, TimeProvider.System));
 
     private static FakeRepository NewRepository() => new(MatchRewardRulesTests.NewMatch());
 
@@ -137,6 +141,13 @@ public sealed class SurrenderMatchUseCaseTests
 
         public Task<RewardCardSummary?> FindCardAsync(int cardId, CancellationToken cancellationToken) =>
             Task.FromResult<RewardCardSummary?>(new RewardCardSummary(cardId, $"Carta {cardId}", "Rara", null));
+
+        public Task<IReadOnlyDictionary<int, MatchCardView>> FindCardsAsync(
+            IReadOnlyCollection<int> cardIds,
+            CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyDictionary<int, MatchCardView>>(cardIds.ToDictionary(
+                cardId => cardId,
+                cardId => new MatchCardView(cardId, $"C-{cardId}", $"Carta {cardId}", 1, 1, "Agua", "Común", null, null, null)));
 
         public Task<IMatchFinishScope> BeginFinishAsync(Guid matchId, CancellationToken cancellationToken) =>
             Task.FromResult<IMatchFinishScope>(new Scope(this, matchId == Match.Id ? Match : null));

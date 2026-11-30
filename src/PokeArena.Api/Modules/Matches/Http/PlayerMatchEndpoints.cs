@@ -5,14 +5,17 @@ using PokeArena.Api.Shared;
 
 namespace PokeArena.Api.Modules.Matches.Http;
 
-// ADAPTADOR DE ENTRADA HTTP de la partida para sus jugadores (US #135 y #136).
+// ADAPTADOR DE ENTRADA HTTP de la partida para sus jugadores (US #129, #135 y #136).
 //
 // La partida no se crea por HTTP (la crea el emparejamiento, US #129). Estas rutas solo sirven
 // a los dos jugadores de una partida: consultarla y rendirse. El jugador sale del token y una
 // partida de otros jugadores responde 404, como si no existiera.
 //
-// GET  /api/me/matches/{matchId}             La partida vista por el jugador: en curso o
-//                                             terminada, con lo que ganó o perdió.
+// GET  /api/me/matches/{matchId}             La partida vista por el jugador: el tablero (cuenta
+//                                             regresiva, turno y su tiempo, ubicaciones, mano,
+//                                             energía y cementerios) y, si terminó, lo que ganó
+//                                             o perdió. La pantalla la consulta cada pocos
+//                                             segundos.
 // POST /api/me/matches/{matchId}/surrender   Rendirse. El primero que se rinde pierde.
 //                                             200 con el resultado; 200 otra vez si el mismo
 //                                             jugador repite (doble clic); 409 si el rival se
@@ -27,7 +30,7 @@ public static class PlayerMatchEndpoints
 
         group.MapGet("/{matchId:guid}", GetAsync)
             .WithName("GetMyMatch")
-            .WithSummary("Consulta una partida propia y, si terminó, su resultado.")
+            .WithSummary("Consulta una partida propia: su tablero y, si terminó, su resultado.")
             .Produces<PlayerMatchResponse>(StatusCodes.Status200OK)
             .ProducesProblem(StatusCodes.Status404NotFound);
 

@@ -76,6 +76,18 @@ function alCerrarSesion() {
 function alTerminarPartida() {
   versionToken.value++;
 }
+
+// Sprint 3 (US #129): cuando empieza una partida se pasa a la vista de juego, aunque el jugador
+// estuviera mirando otra pestaña. Mientras dura, la pestaña dice "Partida en curso".
+const enPartida = ref(false);
+
+function alEncontrarPartida() {
+  pantalla.value = "emparejamiento";
+}
+
+function etiquetaDe(p) {
+  return p.id === "emparejamiento" && enPartida.value ? "Partida en curso" : p.etiqueta;
+}
 </script>
 
 <template>
@@ -114,7 +126,7 @@ function alTerminarPartida() {
       :class="{ activa: pantalla === p.id }"
       @click="pantalla = p.id"
     >
-      {{ p.etiqueta }}
+      {{ etiquetaDe(p) }}
     </button>
   </nav>
 
@@ -130,7 +142,12 @@ function alTerminarPartida() {
     <ArmarDeck :version-token="versionToken" />
   </section>
   <section v-show="pantalla === 'emparejamiento'">
-    <BuscarPartida :version-token="versionToken" @partida-terminada="alTerminarPartida" />
+    <BuscarPartida
+      :version-token="versionToken"
+      @partida-terminada="alTerminarPartida"
+      @partida-encontrada="alEncontrarPartida"
+      @en-partida="enPartida = $event"
+    />
   </section>
   <section v-show="pantalla === 'carta'">
     <CrearCarta :version-token="versionToken" />

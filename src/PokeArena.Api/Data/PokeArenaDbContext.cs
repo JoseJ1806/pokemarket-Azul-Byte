@@ -281,6 +281,12 @@ public class PokeArenaDbContext(DbContextOptions<PokeArenaDbContext> options)
             entity.Property(match => match.IdempotencyKey).HasMaxLength(200).IsRequired();
             entity.Property(match => match.ChallengerDeckCardIds).HasColumnType("jsonb").IsRequired();
             entity.Property(match => match.OpponentDeckCardIds).HasColumnType("jsonb").IsRequired();
+            // Preparación (US #129): las 3 ubicaciones copiadas del catálogo y el orden barajado de
+            // cada deck. Van en la misma fila que la partida, así que se guardan en un solo INSERT:
+            // nunca queda una partida con la preparación a medias.
+            entity.Property(match => match.Locations).HasColumnType("jsonb").IsRequired();
+            entity.Property(match => match.ChallengerDeckOrder).HasColumnType("jsonb").IsRequired();
+            entity.Property(match => match.OpponentDeckOrder).HasColumnType("jsonb").IsRequired();
             // Resultado (US #135): causa del término, por ejemplo "Surrender".
             entity.Property(match => match.FinishReason).HasMaxLength(20);
             entity.HasIndex(match => match.IdempotencyKey).IsUnique();

@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using PokeArena.Api.Data;
+using PokeArena.Api.Modules.Locations.Domain.Effects;
 using PokeArena.Api.Modules.Matches.Application;
 using PokeArena.Api.Modules.Matches.Domain;
 
@@ -13,8 +14,31 @@ public sealed class EfMatchRepository(PokeArenaDbContext db) : IMatchRepository
     public Task<bool> PlayerExistsAsync(Guid playerId, CancellationToken cancellationToken) =>
         db.PlayerAccounts.AsNoTracking().AnyAsync(player => player.Id == playerId, cancellationToken);
 
-    public Task<bool> LocationIsAvailableAsync(int locationId, CancellationToken cancellationToken) =>
-        db.Locations.AsNoTracking().AnyAsync(location => location.Id == locationId && location.IsAvailable, cancellationToken);
+    // Catálogo de ubicaciones (módulo Ubicaciones): solo las disponibles, es decir, con la imagen
+    // grande y la pequeña listas. Se ordenan por id para que, con el mismo azar, la elección sea
+    // la misma. Los turnos restringidos se leen con la regla del propio efecto.
+    public async Task<IReadOnlyList<MatchLocationSnapshot>> GetAvailableLocationsAsync(CancellationToken cancellationToken)
+    {
+        var locations = await db.Locations.AsNoTracking()
+            .Where(location => location.IsAvailable)
+            .OrderBy(location => location.Id)
+            .ToListAsync(cancellationToken);
+
+        return locations
+            .Select(location => new MatchLocationSnapshot(
+                location.Id,
+                location.Name,
+                location.Description,
+                location.ImageUrl,
+                location.ThumbnailUrl,
+                location.CardLimit,
+                location.EnergyMode,
+                location.EnergyAmount,
+                location.EffectType,
+                location.EffectParameters,
+                TurnRestrictionEffect.RestrictedTurns(location.EffectType, location.EffectParameters)))
+            .ToList();
+    }
 
     // El filtro por PlayerId es lo que impide usar el deck de otro jugador.
     public async Task<IReadOnlyList<int>?> FindDeckCardIdsAsync(
