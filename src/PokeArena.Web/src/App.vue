@@ -9,7 +9,6 @@ import CrearCarta from "./components/CrearCarta.vue";
 import CrearUbicacion from "./components/CrearUbicacion.vue";
 import Bienvenida from "./components/Bienvenida.vue";
 import IniciarSesion from "./components/IniciarSesion.vue";
-import IniciarPartida from "./components/IniciarPartida.vue";
 
 // Las pantallas disponibles. 'id' identifica la pantalla en el código y 'etiqueta'
 // es el texto de su pestaña. Agregar una pantalla nueva empieza por sumar una línea aquí.
@@ -20,7 +19,6 @@ const PANTALLAS = [
   { id: "emparejamiento", etiqueta: "Buscar partida" },
   { id: "carta", etiqueta: "Crear carta" },
   { id: "ubicacion", etiqueta: "Crear ubicación" },
-  { id: "partida", etiqueta: "Iniciar partida" },
 ];
 
 // La pantalla que se está viendo ahora.
@@ -70,6 +68,13 @@ function alIniciarSesion(datos) {
 function alCerrarSesion() {
   resultadoEntrega.value = null;
   alCambiarSesion();
+}
+
+// Sprint 3: BuscarPartida avisa que una partida terminó (alguien se rindió). El token no
+// cambió, pero sí los cubos, el Elo y quizá la colección (carta de recompensa). Se sube el
+// mismo contador para que cada pantalla vuelva a pedir lo suyo.
+function alTerminarPartida() {
+  versionToken.value++;
 }
 </script>
 
@@ -125,15 +130,12 @@ function alCerrarSesion() {
     <ArmarDeck :version-token="versionToken" />
   </section>
   <section v-show="pantalla === 'emparejamiento'">
-    <BuscarPartida :version-token="versionToken" />
+    <BuscarPartida :version-token="versionToken" @partida-terminada="alTerminarPartida" />
   </section>
   <section v-show="pantalla === 'carta'">
     <CrearCarta :version-token="versionToken" />
   </section>
   <section v-show="pantalla === 'ubicacion'">
     <CrearUbicacion />
-  </section>
-  <section v-show="pantalla === 'partida'">
-    <IniciarPartida />
   </section>
 </template>

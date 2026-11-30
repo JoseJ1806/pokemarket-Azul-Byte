@@ -13,6 +13,11 @@
 // Por qué se consulta cada pocos segundos: la API saca de la búsqueda a quien deja de
 // consultarla (#128). Esta pantalla se esconde con v-show al cambiar de pestaña, así que sigue
 // consultando aunque el jugador mire otra pestaña.
+//
+// Partida encontrada (US #135 y #136): se muestra la partida y el botón "Rendirse". El primero
+// que se rinde pierde la apuesta y el rival gana. Mientras la partida sigue en curso, la
+// pantalla la consulta cada pocos segundos para que el rival vea el resultado en cuanto alguien
+// se rinde. Al terminar, avisa a App.vue para que se actualicen los cubos, el Elo y la colección.
 
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { listarMisDecks } from "../api/decks.js";
@@ -21,12 +26,16 @@ import {
   consultarBusqueda,
   salirDeBusqueda,
 } from "../api/emparejamiento.js";
+import { obtenerPartida, rendirse } from "../api/partidas.js";
 
 const props = defineProps({
   // App.vue sube este número cada vez que cambia el token guardado (inicio o cierre de
   // sesión). Al cambiar, se vuelve a pedir todo.
   versionToken: { type: Number, default: 0 },
 });
+
+// Avisa que una partida terminó (para refrescar cubos, Elo y colección en las otras pantallas).
+const emit = defineEmits(["partida-terminada"]);
 
 const decks = ref([]);
 const deckId = ref("");
@@ -39,11 +48,29 @@ const error = ref(""); // por qué la API rechazó cargar, buscar o salir
 const errorConsulta = ref("");
 let temporizador = null;
 
+// La partida encontrada, vista por este jugador, tal como la devuelve la API.
+const partida = ref(null);
+const errorPartida = ref("");
+const confirmandoRendicion = ref(false);
+const rindiendo = ref(false);
+let temporizadorPartida = null;
+// Partidas cuyo final ya se avisó a App.vue (para avisar una sola vez).
+const terminadasAvisadas = new Set();
+
 const enEspera = computed(() => busqueda.value?.status === "Waiting");
+const partidaEnCurso = computed(() => partida.value?.status === "Created");
+const partidaTerminada = computed(() => partida.value?.status === "Finished");
 const nombreDeckBuscado = computed(
   () => decks.value.find((d) => d.id === busqueda.value?.deckId)?.name ?? "",
 );
-const puedeBuscar = computed(() => deckId.value !== "" && !enEspera.value && !enviando.value);
+const puedeBuscar = computed(
+  () => deckId.value !== "" && !enEspera.value && !enviando.value && !partidaEnCurso.value,
+);
+
+// Texto con signo para los cambios de Elo y cubos: "+3", "-4", "+0".
+function conSigno(numero) {
+  return numero < 0 ? `${numero}` : `+${numero}`;
+}
 
 // Texto de cada estado del modelo de la V3.
 const ESTADOS = {
@@ -142,8 +169,77 @@ async function salir() {
   }
 }
 
+// ---- Partida encontrada: consultar y rendirse ----
+
+function detenerConsultasPartida() {
+  if (temporizadorPartida) clearInterval(temporizadorPartida);
+  temporizadorPartida = null;
+}
+
+function mostrarPartida(nueva) {
+  partida.value = nueva;
+  errorPartida.value = "";
+  if (nueva?.status === "Created") {
+    if (!temporizadorPartida) {
+      const segundos = busqueda.value?.pollIntervalSeconds ?? 2;
+      temporizadorPartida = setInterval(consultarPartida, segundos * 1000);
+    }
+    return;
+  }
+
+  detenerConsultasPartida();
+  confirmandoRendicion.value = false;
+  if (nueva?.status === "Finished" && !terminadasAvisadas.has(nueva.matchId)) {
+    terminadasAvisadas.add(nueva.matchId);
+    emit("partida-terminada");
+  }
+}
+
+async function consultarPartida() {
+  const matchId = busqueda.value?.matchId;
+  if (!matchId) return;
+  try {
+    mostrarPartida(await obtenerPartida(matchId));
+  } catch (e) {
+    errorPartida.value = `${e.message} Se vuelve a intentar en unos segundos.`;
+  }
+}
+
+async function confirmarRendicion() {
+  const matchId = busqueda.value?.matchId;
+  if (!matchId) return;
+  rindiendo.value = true;
+  errorPartida.value = "";
+  try {
+    mostrarPartida(await rendirse(matchId));
+  } catch (e) {
+    // Por ejemplo, el rival se rindió primero (409): se muestra el resultado actualizado.
+    errorPartida.value = e.message;
+    await consultarPartida();
+  } finally {
+    rindiendo.value = false;
+    confirmandoRendicion.value = false;
+  }
+}
+
+// Cada vez que la búsqueda pasa a "Partida encontrada" (o cambia de partida), se carga la
+// partida. Si la búsqueda ya no tiene partida, se deja de consultar.
+watch(
+  () => (busqueda.value?.status === "MatchFound" ? busqueda.value.matchId : null),
+  (matchId) => {
+    detenerConsultasPartida();
+    partida.value = null;
+    errorPartida.value = "";
+    confirmandoRendicion.value = false;
+    if (matchId) consultarPartida();
+  },
+);
+
 onMounted(cargar);
-onUnmounted(detenerConsultas);
+onUnmounted(() => {
+  detenerConsultas();
+  detenerConsultasPartida();
+});
 watch(() => props.versionToken, cargar);
 </script>
 
@@ -220,6 +316,76 @@ watch(() => props.versionToken, cargar);
       <div v-if="busqueda.status === 'MatchFound'" class="tarjeta">
         <h3>¡Partida encontrada!</h3>
         <p><strong>Partida:</strong> {{ busqueda.matchId }}</p>
+
+        <template v-if="partidaEnCurso">
+          <p>
+            <strong>Estado:</strong> en curso ·
+            <strong>Apuesta:</strong> {{ partida.stake }} cubos
+          </p>
+          <p class="nota">
+            Si te rindes, pierdes la partida y la apuesta; tu rival gana la apuesta, 3 puntos de
+            Elo y una carta de recompensa.
+          </p>
+
+          <p v-if="!confirmandoRendicion">
+            <button type="button" class="rendirse" @click="confirmandoRendicion = true">
+              Rendirse
+            </button>
+          </p>
+          <div v-else class="confirmar">
+            <p>¿Seguro que quieres rendirte? Pierdes {{ partida.stake }} cubos.</p>
+            <button type="button" class="rendirse" :disabled="rindiendo" @click="confirmarRendicion">
+              {{ rindiendo ? "Rindiéndote..." : "Sí, rendirme" }}
+            </button>
+            <button
+              type="button"
+              class="cancelar"
+              :disabled="rindiendo"
+              @click="confirmandoRendicion = false"
+            >
+              Cancelar
+            </button>
+          </div>
+        </template>
+
+        <div v-if="partidaTerminada" class="resultado" aria-live="polite">
+          <template v-if="partida.outcome === 'Won'">
+            <h4>¡Ganaste!</h4>
+            <p v-if="partida.finishReason === 'Surrender'">Tu rival se rindió.</p>
+          </template>
+          <template v-else-if="partida.outcome === 'Lost'">
+            <h4>Perdiste</h4>
+            <p v-if="partida.finishReason === 'Surrender'">Te rendiste.</p>
+          </template>
+          <template v-else>
+            <h4>Empate</h4>
+          </template>
+
+          <p>
+            <strong>Elo:</strong> {{ conSigno(partida.eloChange) }} ·
+            <strong>Cubos de la apuesta:</strong> {{ conSigno(partida.stakeCubes) }}
+          </p>
+
+          <div v-if="partida.rewardCard" class="recompensa">
+            <img
+              v-if="partida.rewardCard.thumbnailUrl"
+              :src="partida.rewardCard.thumbnailUrl"
+              :alt="partida.rewardCard.name"
+            />
+            <p>
+              <strong>Carta de recompensa:</strong> {{ partida.rewardCard.name }}
+              ({{ partida.rewardCard.rarity }})
+            </p>
+          </div>
+          <p v-else-if="partida.rewardCubes > 0">
+            <strong>Recompensa:</strong> {{ conSigno(partida.rewardCubes) }} cubos en lugar de la
+            carta (no había cartas de la rareza sorteada o ya la tenías).
+          </p>
+
+          <p class="nota">Ya puedes buscar otra partida.</p>
+        </div>
+
+        <p v-if="errorPartida" class="mensaje-error">{{ errorPartida }}</p>
       </div>
 
       <p v-if="busqueda.status === 'Cancelled'" class="nota">
@@ -248,5 +414,38 @@ watch(() => props.versionToken, cargar);
   padding: 0.75rem;
   border: 1px dashed var(--borde);
   border-radius: 6px;
+}
+
+.rendirse {
+  border-color: var(--error);
+  color: var(--error);
+}
+
+.cancelar {
+  margin-left: 0.75rem;
+}
+
+.confirmar,
+.resultado {
+  margin-top: 0.75rem;
+  padding: 0.75rem;
+  border: 1px solid var(--borde);
+  border-radius: 6px;
+}
+
+.resultado h4 {
+  margin: 0 0 0.25rem;
+}
+
+.recompensa {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.recompensa img {
+  width: 64px;
+  height: auto;
+  border-radius: 4px;
 }
 </style>

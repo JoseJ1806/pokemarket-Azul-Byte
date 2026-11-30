@@ -1,6 +1,8 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -11,6 +13,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
 using PokeArena.Api.Data;
 using PokeArena.Api.Models;
+using PokeArena.Api.Modules.Collection.Application;
 using PokeArena.Api.Modules.Identity.Application;
 using PokeArena.Api.Modules.Locations.Domain;
 using PokeArena.Api.Modules.Matchmaking.Application;
@@ -103,6 +106,43 @@ public class MatchmakingIntegrationTests(MatchmakingApiFactory factory) : IAsync
         Assert.Equal(second.Id, match.OpponentId);
         Assert.Equal(first.DeckCardIds.Order().ToList(), match.ChallengerCardIds.Order().ToList());
         Assert.Equal(second.DeckCardIds.Order().ToList(), match.OpponentCardIds.Order().ToList());
+    }
+
+    // La partida la crea el sistema al emparejar (US #129): ya no existe un endpoint para que un
+    // jugador la cree a mano con listas de cartas.
+    [Fact]
+    public async Task TheManualStartMatchEndpoint_NoLongerExists()
+    {
+        var player = await NewPlayerAsync();
+
+        var response = await player.Client.PostAsJsonAsync(
+            "/api/v1/matches",
+            new { opponentPlayerId = Guid.NewGuid(), locationId = 1 });
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Empty(await factory.GetMatchesAsync());
+    }
+
+    // ALTERNO: al emparejar, el módulo Partida vuelve a validar cada deck (RN-14). Si una carta
+    // del deck ya no está en la colección del jugador, la partida no se crea y los dos siguen
+    // en la búsqueda con el motivo.
+    [Fact]
+    public async Task WhenADeckIsNoLongerValidAtPairing_TheMatchIsNotCreatedAndBothKeepSearching()
+    {
+        var first = await NewPlayerAsync();
+        var second = await NewPlayerAsync();
+        await SearchAsync(first, first.DeckId);
+
+        await factory.ExecuteSqlAsync(
+            "DELETE FROM card_copies WHERE \"PlayerId\" = {0} AND \"CardId\" = {1}",
+            first.Id,
+            first.DeckCardIds[0]);
+        var secondSearch = await ReadAsync(await SearchAsync(second, second.DeckId));
+
+        Assert.Equal("Waiting", secondSearch.GetProperty("status").GetString());
+        Assert.Contains("colección", secondSearch.GetProperty("message").GetString());
+        Assert.Equal("Waiting", (await GetSearchAsync(first)).GetProperty("status").GetString());
+        Assert.Empty(await factory.GetMatchesAsync());
     }
 
     // ALTERNO: doble clic, dos pestañas o un reintento dejan UNA sola búsqueda abierta.
@@ -597,6 +637,30 @@ public sealed class MatchmakingTestClock : TimeProvider
     public void Reset() => Interlocked.Exchange(ref offsetTicks, 0);
 }
 
+// AZAR DE PRUEBA: devuelve los números que la prueba encoló (para decidir el sorteo de la carta
+// de recompensa) y, si no hay ninguno, un número al azar real como en producción.
+public sealed class ScriptedRandomSource : IRandomSource
+{
+    private readonly ConcurrentQueue<int> queued = new();
+
+    public void Enqueue(params int[] values)
+    {
+        foreach (var value in values)
+            queued.Enqueue(value);
+    }
+
+    public void Clear() => queued.Clear();
+
+    public int Next(int maxExclusive)
+    {
+        if (!queued.TryDequeue(out var value))
+            return RandomNumberGenerator.GetInt32(maxExclusive);
+        if (value < 0 || value >= maxExclusive)
+            throw new InvalidOperationException($"El número encolado {value} no está entre 0 y {maxExclusive - 1}.");
+        return value;
+    }
+}
+
 // Una partida tal como quedó guardada en la tabla matches.
 public sealed record StoredMatch(
     Guid Id,
@@ -614,6 +678,8 @@ public sealed class MatchmakingApiFactory : WebApplicationFactory<Program>, IAsy
         "Host=localhost;Port=5432;Database=pokearena_matchmaking_tests;Username=pokearena;Password=local_dev_password";
 
     public MatchmakingTestClock Clock { get; } = new();
+
+    public ScriptedRandomSource Random { get; } = new();
 
     public MatchmakingApiFactory()
     {
@@ -636,6 +702,8 @@ public sealed class MatchmakingApiFactory : WebApplicationFactory<Program>, IAsy
             services.AddSingleton<IExternalIdentityProvider, FakeGoogleProvider>();
             services.RemoveAll<TimeProvider>();
             services.AddSingleton<TimeProvider>(Clock);
+            services.RemoveAll<IRandomSource>();
+            services.AddSingleton<IRandomSource>(Random);
         });
     }
 
@@ -680,6 +748,7 @@ public sealed class MatchmakingApiFactory : WebApplicationFactory<Program>, IAsy
     public async Task ResetAsync()
     {
         Clock.Reset();
+        Random.Clear();
         await ExecuteSqlAsync("TRUNCATE TABLE match_searches, matches;");
         await SetLocationsAvailableAsync(true);
     }
@@ -787,6 +856,48 @@ public sealed class MatchmakingApiFactory : WebApplicationFactory<Program>, IAsy
                 JsonSerializer.Deserialize<List<int>>(match.ChallengerDeckCardIds) ?? [],
                 JsonSerializer.Deserialize<List<int>>(match.OpponentDeckCardIds) ?? []))
             .ToList();
+    }
+
+    // Cartas disponibles de una rareza, en el mismo orden en que las sortea la recompensa.
+    public async Task<List<int>> GetAvailableCardIdsAsync(string rarity)
+    {
+        using var scope = Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<PokeArenaDbContext>();
+        return await db.Cards.AsNoTracking()
+            .Where(card => card.IsAvailable && card.Rarity == rarity)
+            .OrderBy(card => card.Id)
+            .Select(card => card.Id)
+            .ToListAsync();
+    }
+
+    // Saldo guardado y suma del historial de movimientos de un jugador (deben coincidir).
+    public async Task<(int Balance, int MovementsSum)> GetCubeLedgerAsync(Guid playerId)
+    {
+        using var scope = Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<PokeArenaDbContext>();
+        var balance = await db.CubeBalances.AsNoTracking()
+            .Where(item => item.PlayerId == playerId)
+            .Select(item => item.Balance)
+            .SingleAsync();
+        var sum = await db.CubeMovements.AsNoTracking()
+            .Where(item => item.PlayerId == playerId)
+            .SumAsync(item => item.Amount);
+        return (balance, sum);
+    }
+
+    public async Task<(int Elo, int Wins, int Losses, int Draws)> GetPlayerStatsAsync(Guid playerId)
+    {
+        using var scope = Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<PokeArenaDbContext>();
+        var account = await db.PlayerAccounts.AsNoTracking().SingleAsync(item => item.Id == playerId);
+        return (account.Elo, account.Wins, account.Losses, account.Draws);
+    }
+
+    public async Task<int> CountMatchMovementsAsync(Guid matchId)
+    {
+        using var scope = Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<PokeArenaDbContext>();
+        return await db.CubeMovements.AsNoTracking().CountAsync(item => item.MatchId == matchId);
     }
 
     public async Task ExecuteSqlAsync(string sql, params object[] parameters)

@@ -250,6 +250,13 @@ public class PokeArenaDbContext(DbContextOptions<PokeArenaDbContext> options)
 
             // Acelera "el historial de este jugador".
             entity.HasIndex(movement => new { movement.PlayerId, movement.Id });
+
+            // ÍNDICE ÚNICO PARCIAL (US #136): cada movimiento de una partida (apuesta ganada,
+            // apuesta perdida, cubos en lugar de carta) se aplica una sola vez por jugador. Es la
+            // última barrera, después del bloqueo de la partida (EfMatchResultRepository).
+            entity.HasIndex(movement => new { movement.MatchId, movement.PlayerId, movement.Reason })
+                .IsUnique()
+                .HasFilter("\"MatchId\" IS NOT NULL");
         });
 
         // cube_balances: el saldo actual, una fila por jugador.
@@ -274,6 +281,8 @@ public class PokeArenaDbContext(DbContextOptions<PokeArenaDbContext> options)
             entity.Property(match => match.IdempotencyKey).HasMaxLength(200).IsRequired();
             entity.Property(match => match.ChallengerDeckCardIds).HasColumnType("jsonb").IsRequired();
             entity.Property(match => match.OpponentDeckCardIds).HasColumnType("jsonb").IsRequired();
+            // Resultado (US #135): causa del término, por ejemplo "Surrender".
+            entity.Property(match => match.FinishReason).HasMaxLength(20);
             entity.HasIndex(match => match.IdempotencyKey).IsUnique();
             entity.HasIndex(match => new { match.ChallengerPlayerId, match.OpponentPlayerId });
         });
