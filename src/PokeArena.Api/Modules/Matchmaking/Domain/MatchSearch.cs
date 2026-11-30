@@ -20,8 +20,9 @@ public sealed class MatchSearch
     // "Ranked" para la partida clasificatoria. El torneo usará otro valor (#147).
     public string Context { get; private set; } = MatchmakingRules.RankedContext;
 
-    // Deck que indicó el jugador y sus 12 cartas, copiadas al buscar. Así el deck no puede
-    // cambiar mientras la búsqueda está abierta ni durante la partida (#127).
+    // Deck que indicó el jugador (#127). La partida se crea con ESE deck: el módulo Partida lo
+    // vuelve a leer y a validar (RN-14) y guarda sus cartas en la partida, así que durante la
+    // partida no cambia. DeckCardIds es el registro de las 12 cartas que se validaron al buscar.
     public Guid DeckId { get; private set; }
 
     public string DeckCardIds { get; private set; } = "[]";

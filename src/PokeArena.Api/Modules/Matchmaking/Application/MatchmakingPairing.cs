@@ -193,8 +193,8 @@ public sealed class MatchmakingPairing(
         return new PairedMatchRequest(
             pairingId,
             challenger.PlayerId,
-            challenger.ReadDeckCardIds(),
+            challenger.DeckId,
             opponent.PlayerId,
-            opponent.ReadDeckCardIds());
+            opponent.DeckId);
     }
 }

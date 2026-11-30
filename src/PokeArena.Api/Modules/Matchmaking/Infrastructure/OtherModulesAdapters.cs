@@ -71,7 +71,11 @@ public sealed class MatchesActiveMatchLookup(PokeArenaDbContext db) : IActiveMat
             .FirstOrDefaultAsync(cancellationToken);
 }
 
-// Módulo Partida: crea la partida con su caso de uso público, StartMatchUseCase.
+// Módulo Partida: crea la partida con su caso de uso público, StartMatchUseCase, pasándole el
+// deck que indicó cada jugador. StartMatchUseCase vuelve a validar los decks (RN-14).
+// Hoy un deck no se puede editar ni borrar y una carta no sale de la colección, así que un deck
+// válido al buscar sigue válido al emparejar. Si un deck dejara de ser válido, la partida no se
+// crea y los dos jugadores siguen en la búsqueda con el motivo.
 //
 // Llave de idempotencia: "matchmaking:" + PairingId. Si el emparejamiento se reintenta, se
 // recupera la misma partida en lugar de crear otra.
@@ -109,9 +113,9 @@ public sealed class MatchesPairedMatchStarter(PokeArenaDbContext db, StartMatchU
             new StartMatchCommand(
                 idempotencyKey,
                 request.ChallengerId,
+                request.ChallengerDeckId,
                 request.OpponentId,
-                request.ChallengerCardIds,
-                request.OpponentCardIds,
+                request.OpponentDeckId,
                 locationIds[index]),
             cancellationToken);
 

@@ -5,37 +5,67 @@ using PokeArena.GameEngine;
 
 namespace PokeArena.Api.Modules.Matches.Application;
 
+// CASO DE USO: INICIAR LA PARTIDA (US #129, módulo Partida).
+//
+// Es una historia "Yo como sistema": la partida no la pide un jugador desde una pantalla, la
+// crea el sistema cuando el emparejamiento encuentra rival (más adelante también el bot y los
+// torneos). Por eso no tiene endpoint propio y recibe DECKS, no listas de cartas: cada jugador
+// entra con el deck que eligió, y ningún dato del cliente influye en los mazos.
+//
+// Orden del flujo:
+// 1. Valida la llave de idempotencia, los jugadores, los decks y la ubicación (sin base).
+// 2. Lee las cartas de cada deck, solo si el deck es de ese jugador.
+// 3. Si la llave ya creó una partida, la devuelve (o rechaza si los datos son otros).
+// 4. Comprueba que existan los jugadores y la ubicación, y que cada deck cumpla RN-14:
+//    12 cartas distintas que el jugador todavía posee.
+// 5. Con el candado de la llave, pide al motor el estado inicial y guarda la partida. Si el
+//    motor falla, no queda nada guardado.
 public sealed class StartMatchUseCase(IMatchRepository matches, IGameEngine engine)
 {
     public async Task<StartMatchResult> ExecuteAsync(
         StartMatchCommand command,
         CancellationToken cancellationToken)
     {
+        // ---- PASO 1. Datos de entrada ----
         if (string.IsNullOrWhiteSpace(command.IdempotencyKey))
             return Failed(DomainError.Validation(
                 "missing-idempotency-key",
-                "Se requiere el encabezado Idempotency-Key.",
-                "Idempotency-Key"));
+                "Se requiere una llave de idempotencia para crear la partida.",
+                "idempotencyKey"));
         if (command.ChallengerPlayerId == Guid.Empty)
-            return Failed(DomainError.Validation("invalid-player", "El jugador autenticado no es válido.", "challengerPlayerId"));
+            return Failed(DomainError.Validation("invalid-player", "El jugador desafiante no es válido.", "challengerPlayerId"));
         if (command.OpponentPlayerId == Guid.Empty)
             return Failed(DomainError.Validation("invalid-player", "El rival no es válido.", "opponentPlayerId"));
         if (command.OpponentPlayerId == command.ChallengerPlayerId)
             return Failed(DomainError.Validation("invalid-opponent", "Un jugador no puede iniciar una partida contra sí mismo.", "opponentPlayerId"));
+        if (command.ChallengerDeckId == Guid.Empty)
+            return Failed(DomainError.Validation("deck-required", "Falta el deck del desafiante.", "challengerDeckId"));
+        if (command.OpponentDeckId == Guid.Empty)
+            return Failed(DomainError.Validation("deck-required", "Falta el deck del rival.", "opponentDeckId"));
         if (command.LocationId <= 0)
             return Failed(DomainError.Validation("invalid-location", "La ubicación no es válida.", "locationId"));
 
-        var challengerDeckError = ValidateDeck(command.ChallengerDeckCardIds, "challengerDeckCardIds");
-        if (challengerDeckError is not null)
-            return Failed(challengerDeckError);
-        var opponentDeckError = ValidateDeck(command.OpponentDeckCardIds, "opponentDeckCardIds");
-        if (opponentDeckError is not null)
-            return Failed(opponentDeckError);
+        // ---- PASO 2. Cartas de cada deck (solo si es del jugador) ----
+        var challengerCards = await matches.FindDeckCardIdsAsync(
+            command.ChallengerPlayerId,
+            command.ChallengerDeckId,
+            cancellationToken);
+        if (challengerCards is null)
+            return Failed(DomainError.NotFound("deck-not-found", "El deck del desafiante no existe o no es suyo.", "challengerDeckId"));
 
+        var opponentCards = await matches.FindDeckCardIdsAsync(
+            command.OpponentPlayerId,
+            command.OpponentDeckId,
+            cancellationToken);
+        if (opponentCards is null)
+            return Failed(DomainError.NotFound("deck-not-found", "El deck del rival no existe o no es suyo.", "opponentDeckId"));
+
+        // ---- PASO 3. ¿La llave ya creó una partida? ----
         var existing = await matches.FindByIdempotencyKeyAsync(command.IdempotencyKey, cancellationToken);
         if (existing is not null)
-            return ReplayOrConflict(existing, command);
+            return ReplayOrConflict(existing, command, challengerCards, opponentCards);
 
+        // ---- PASO 4. Jugadores, ubicación y RN-14 ----
         if (!await matches.PlayerExistsAsync(command.ChallengerPlayerId, cancellationToken))
             return Failed(DomainError.NotFound("player-not-found", "No existe el jugador desafiante.", "challengerPlayerId"));
         if (!await matches.PlayerExistsAsync(command.OpponentPlayerId, cancellationToken))
@@ -43,28 +73,25 @@ public sealed class StartMatchUseCase(IMatchRepository matches, IGameEngine engi
         if (!await matches.LocationIsAvailableAsync(command.LocationId, cancellationToken))
             return Failed(DomainError.NotFound("location-not-found", "La ubicación no existe o no está disponible.", "locationId"));
 
-        var challengerOwned = await matches.GetOwnedCardIdsAsync(
-            command.ChallengerPlayerId,
-            command.ChallengerDeckCardIds,
-            cancellationToken);
-        if (challengerOwned.Count != command.ChallengerDeckCardIds.Count)
-            return Failed(DomainError.Validation("deck-card-not-owned", "El mazo desafiante contiene cartas que no posee el jugador.", "challengerDeckCardIds"));
+        var challengerDeckError = await ValidateDeckAsync(
+            command.ChallengerPlayerId, challengerCards, "El deck del desafiante", "challengerDeckId", cancellationToken);
+        if (challengerDeckError is not null)
+            return Failed(challengerDeckError);
 
-        var opponentOwned = await matches.GetOwnedCardIdsAsync(
-            command.OpponentPlayerId,
-            command.OpponentDeckCardIds,
-            cancellationToken);
-        if (opponentOwned.Count != command.OpponentDeckCardIds.Count)
-            return Failed(DomainError.Validation("deck-card-not-owned", "El mazo rival contiene cartas que no posee el jugador.", "opponentDeckCardIds"));
+        var opponentDeckError = await ValidateDeckAsync(
+            command.OpponentPlayerId, opponentCards, "El deck del rival", "opponentDeckId", cancellationToken);
+        if (opponentDeckError is not null)
+            return Failed(opponentDeckError);
 
+        // ---- PASO 5. Crear la partida con el candado de la llave ----
         await using var scope = await matches.BeginCreationAsync(command.IdempotencyKey, cancellationToken);
         var concurrent = await scope.FindExistingAsync(cancellationToken);
         if (concurrent is not null)
-            return ReplayOrConflict(concurrent, command);
+            return ReplayOrConflict(concurrent, command, challengerCards, opponentCards);
 
         var matchId = Guid.CreateVersion7();
-        var challengerJson = JsonSerializer.Serialize(command.ChallengerDeckCardIds);
-        var opponentJson = JsonSerializer.Serialize(command.OpponentDeckCardIds);
+        var challengerJson = JsonSerializer.Serialize(challengerCards);
+        var opponentJson = JsonSerializer.Serialize(opponentCards);
 
         MatchSnapshot snapshot;
         try
@@ -74,8 +101,8 @@ public sealed class StartMatchUseCase(IMatchRepository matches, IGameEngine engi
                     matchId,
                     command.ChallengerPlayerId,
                     command.OpponentPlayerId,
-                    new MatchDeck(command.ChallengerPlayerId, command.ChallengerDeckCardIds),
-                    new MatchDeck(command.OpponentPlayerId, command.OpponentDeckCardIds),
+                    new MatchDeck(command.ChallengerPlayerId, challengerCards),
+                    new MatchDeck(command.OpponentPlayerId, opponentCards),
                     command.LocationId),
                 cancellationToken);
         }
@@ -105,39 +132,43 @@ public sealed class StartMatchUseCase(IMatchRepository matches, IGameEngine engi
         return new StartMatchResult(match, false, null);
     }
 
-    private static DomainError? ValidateDeck(IReadOnlyList<int> cardIds, string field)
+    // RN-14 con una sola consulta de propiedad sobre las cartas del deck.
+    private async Task<DomainError?> ValidateDeckAsync(
+        Guid playerId,
+        IReadOnlyList<int> cardIds,
+        string deckName,
+        string field,
+        CancellationToken cancellationToken)
     {
-        if (cardIds.Count == 0)
-            return DomainError.Validation("empty-deck", "El mazo debe contener al menos una carta.", field);
-        if (cardIds.Any(cardId => cardId <= 0))
-            return DomainError.Validation("invalid-card-id", "Todos los IDs de cartas deben ser mayores que cero.", field);
-        if (cardIds.Distinct().Count() != cardIds.Count)
-            return DomainError.Validation("duplicate-card-id", "Un mazo no puede repetir el mismo ID de carta.", field);
-        return null;
+        var owned = await matches.GetOwnedCardIdsAsync(playerId, cardIds, cancellationToken);
+        var problem = MatchRules.DeckProblem(cardIds.Count, cardIds.Distinct().Count(), owned.Count);
+        return problem is null
+            ? null
+            : DomainError.Validation("invalid-deck", $"{deckName} {problem}", field);
     }
 
-    private static StartMatchResult ReplayOrConflict(Match existing, StartMatchCommand command)
+    // Misma llave: si los datos son los mismos, es un reintento y se devuelve la partida; si no,
+    // se rechaza. Se comparan las cartas de los decks, que son las que quedaron guardadas.
+    private static StartMatchResult ReplayOrConflict(
+        Match existing,
+        StartMatchCommand command,
+        IReadOnlyList<int> challengerCards,
+        IReadOnlyList<int> opponentCards)
     {
-        var challengerDeckMatches = DeckMatches(
-            existing.ChallengerDeckCardIds,
-            command.ChallengerDeckCardIds);
-        var opponentDeckMatches = DeckMatches(
-            existing.OpponentDeckCardIds,
-            command.OpponentDeckCardIds);
         var sameRequest =
             existing.ChallengerPlayerId == command.ChallengerPlayerId &&
             existing.OpponentPlayerId == command.OpponentPlayerId &&
             existing.LocationId == command.LocationId &&
-            challengerDeckMatches &&
-            opponentDeckMatches;
+            DeckMatches(existing.ChallengerDeckCardIds, challengerCards) &&
+            DeckMatches(existing.OpponentDeckCardIds, opponentCards);
 
         return sameRequest
             ? new StartMatchResult(existing, true, null)
             : Failed(new DomainError(
                 DomainErrorKind.Conflict,
                 "idempotency-key-conflict",
-                "La Idempotency-Key ya se usó con datos distintos.",
-                "Idempotency-Key"));
+                "La llave de idempotencia ya se usó con datos distintos.",
+                "idempotencyKey"));
     }
 
     private static bool DeckMatches(string storedJson, IReadOnlyList<int> requested)
@@ -145,7 +176,7 @@ public sealed class StartMatchUseCase(IMatchRepository matches, IGameEngine engi
         try
         {
             var stored = JsonSerializer.Deserialize<IReadOnlyList<int>>(storedJson);
-            return stored is not null && stored.SequenceEqual(requested);
+            return stored is not null && stored.Order().SequenceEqual(requested.Order());
         }
         catch (JsonException)
         {

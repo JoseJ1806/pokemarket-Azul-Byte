@@ -105,6 +105,43 @@ public class MatchmakingIntegrationTests(MatchmakingApiFactory factory) : IAsync
         Assert.Equal(second.DeckCardIds.Order().ToList(), match.OpponentCardIds.Order().ToList());
     }
 
+    // La partida la crea el sistema al emparejar (US #129): ya no existe un endpoint para que un
+    // jugador la cree a mano con listas de cartas.
+    [Fact]
+    public async Task TheManualStartMatchEndpoint_NoLongerExists()
+    {
+        var player = await NewPlayerAsync();
+
+        var response = await player.Client.PostAsJsonAsync(
+            "/api/v1/matches",
+            new { opponentPlayerId = Guid.NewGuid(), locationId = 1 });
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Empty(await factory.GetMatchesAsync());
+    }
+
+    // ALTERNO: al emparejar, el módulo Partida vuelve a validar cada deck (RN-14). Si una carta
+    // del deck ya no está en la colección del jugador, la partida no se crea y los dos siguen
+    // en la búsqueda con el motivo.
+    [Fact]
+    public async Task WhenADeckIsNoLongerValidAtPairing_TheMatchIsNotCreatedAndBothKeepSearching()
+    {
+        var first = await NewPlayerAsync();
+        var second = await NewPlayerAsync();
+        await SearchAsync(first, first.DeckId);
+
+        await factory.ExecuteSqlAsync(
+            "DELETE FROM card_copies WHERE \"PlayerId\" = {0} AND \"CardId\" = {1}",
+            first.Id,
+            first.DeckCardIds[0]);
+        var secondSearch = await ReadAsync(await SearchAsync(second, second.DeckId));
+
+        Assert.Equal("Waiting", secondSearch.GetProperty("status").GetString());
+        Assert.Contains("colección", secondSearch.GetProperty("message").GetString());
+        Assert.Equal("Waiting", (await GetSearchAsync(first)).GetProperty("status").GetString());
+        Assert.Empty(await factory.GetMatchesAsync());
+    }
+
     // ALTERNO: doble clic, dos pestañas o un reintento dejan UNA sola búsqueda abierta.
     [Fact]
     public async Task SearchingManyTimesAtOnce_WithTheSameDeck_LeavesASingleOpenSearch()

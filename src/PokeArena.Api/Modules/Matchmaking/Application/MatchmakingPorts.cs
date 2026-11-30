@@ -43,9 +43,9 @@ public interface IActiveMatchLookup
 public sealed record PairedMatchRequest(
     Guid PairingId,
     Guid ChallengerId,
-    IReadOnlyList<int> ChallengerCardIds,
+    Guid ChallengerDeckId,
     Guid OpponentId,
-    IReadOnlyList<int> OpponentCardIds);
+    Guid OpponentDeckId);
 
 // Resultado de crear la partida: el id de la partida, o el motivo por el que no se creó.
 public sealed record PairedMatchOutcome(Guid? MatchId, string? FailureReason)
