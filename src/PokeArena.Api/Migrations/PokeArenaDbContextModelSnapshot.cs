@@ -212,6 +212,9 @@ namespace PokeArena.Api.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("MatchId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid>("PlayerId")
                         .HasColumnType("uuid");
 
@@ -223,6 +226,10 @@ namespace PokeArena.Api.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("PlayerId", "Id");
+
+                    b.HasIndex("MatchId", "PlayerId", "Reason")
+                        .IsUnique()
+                        .HasFilter("\"MatchId\" IS NOT NULL");
 
                     b.ToTable("cube_movements", null, t =>
                         {
@@ -296,6 +303,9 @@ namespace PokeArena.Api.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int>("Draws")
+                        .HasColumnType("integer");
+
                     b.Property<int>("Elo")
                         .HasColumnType("integer");
 
@@ -303,6 +313,9 @@ namespace PokeArena.Api.Migrations
                         .IsRequired()
                         .HasMaxLength(320)
                         .HasColumnType("character varying(320)");
+
+                    b.Property<int>("Losses")
+                        .HasColumnType("integer");
 
                     b.Property<string>("Provider")
                         .IsRequired()
@@ -318,6 +331,9 @@ namespace PokeArena.Api.Migrations
                         .IsRequired()
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
+
+                    b.Property<int>("Wins")
+                        .HasColumnType("integer");
 
                     b.HasKey("Id");
 
@@ -412,6 +428,13 @@ namespace PokeArena.Api.Migrations
                     b.Property<Guid>("CurrentTurnPlayerId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("FinishReason")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTimeOffset?>("FinishedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("IdempotencyKey")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -420,6 +443,9 @@ namespace PokeArena.Api.Migrations
                     b.Property<int>("LocationId")
                         .HasColumnType("integer");
 
+                    b.Property<Guid?>("LoserPlayerId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("OpponentDeckCardIds")
                         .IsRequired()
                         .HasColumnType("jsonb");
@@ -427,10 +453,22 @@ namespace PokeArena.Api.Migrations
                     b.Property<Guid>("OpponentPlayerId")
                         .HasColumnType("uuid");
 
+                    b.Property<int?>("RewardCardId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("RewardCubes")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Stake")
+                        .HasColumnType("integer");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
+
+                    b.Property<Guid?>("WinnerPlayerId")
+                        .HasColumnType("uuid");
 
                     b.HasKey("Id");
 

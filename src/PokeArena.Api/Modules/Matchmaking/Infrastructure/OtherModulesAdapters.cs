@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using PokeArena.Api.Data;
 using PokeArena.Api.Modules.Matches.Application;
+using PokeArena.Api.Modules.Matches.Domain;
 using PokeArena.Api.Modules.Matchmaking.Application;
 
 namespace PokeArena.Api.Modules.Matchmaking.Infrastructure;
@@ -56,11 +57,11 @@ public sealed class IdentityPlayerEloLookup(PokeArenaDbContext db) : IPlayerEloL
             .SingleOrDefaultAsync(cancellationToken);
 }
 
-// Módulo Partida: una partida es activa mientras no esté terminada. Hoy las partidas se crean
-// en estado "Created" y todavía no existe la historia que las termina (#135).
+// Módulo Partida: una partida es activa mientras no esté terminada. Hoy una partida termina
+// cuando uno de los jugadores se rinde (#135); desde ese momento los dos pueden buscar otra.
 public sealed class MatchesActiveMatchLookup(PokeArenaDbContext db) : IActiveMatchLookup
 {
-    public const string FinishedStatus = "Finished";
+    public const string FinishedStatus = MatchRules.FinishedStatus;
 
     public Task<Guid?> FindActiveMatchIdAsync(Guid playerId, CancellationToken cancellationToken) =>
         db.Matches.AsNoTracking()

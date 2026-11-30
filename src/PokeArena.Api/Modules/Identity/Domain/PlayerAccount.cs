@@ -41,8 +41,15 @@ public sealed class PlayerAccount
     // Rol dentro de PokéArena. Toda cuenta creada por inicio de sesión es Player.
     public string Role { get; private set; } = string.Empty;
 
-    // Puntaje de clasificación. Empieza en 0 y lo cambiarán las partidas en el futuro.
+    // Puntaje de clasificación. Empieza en 0. Cada partida clasificatoria suma 3 por victoria,
+    // 1 por empate y 0 por derrota (US #136).
     public int Elo { get; private set; }
+
+    // Estadísticas (US #135): victorias, derrotas y empates. Las partidas jugadas son la suma.
+    // Las actualiza el término de la partida, en la misma transacción que el Elo.
+    public int Wins { get; private set; }
+    public int Losses { get; private set; }
+    public int Draws { get; private set; }
 
     // Momento en que se creó la cuenta (UTC).
     public DateTimeOffset CreatedAt { get; private set; }
