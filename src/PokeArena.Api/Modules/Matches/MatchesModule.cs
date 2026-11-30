@@ -1,11 +1,15 @@
 using PokeArena.Api.Modules.Matches.Application;
+using PokeArena.Api.Modules.Matches.Http;
 using PokeArena.Api.Modules.Matches.Infrastructure;
 using PokeArena.GameEngine;
 
 namespace PokeArena.Api.Modules.Matches;
 
-// Registro del módulo Partida. No publica endpoints: la partida la crea el sistema (hoy, el
-// emparejamiento) con StartMatchUseCase, nunca un cliente directamente (US #129).
+// Registro del módulo Partida.
+//
+// La partida la crea el sistema (hoy, el emparejamiento) con StartMatchUseCase, nunca un
+// cliente directamente (US #129). Los endpoints del módulo son solo para los jugadores de una
+// partida: consultarla y rendirse (US #135 y #136).
 public static class MatchesModule
 {
     public static IServiceCollection AddMatchesModule(this IServiceCollection services)
@@ -13,6 +17,13 @@ public static class MatchesModule
         services.AddScoped<IMatchRepository, EfMatchRepository>();
         services.AddScoped<StartMatchUseCase>();
         services.AddScoped<IGameEngine, InitialMatchGameEngine>();
+
+        services.AddScoped<IMatchResultRepository, EfMatchResultRepository>();
+        services.AddScoped<GetMatchUseCase>();
+        services.AddScoped<SurrenderMatchUseCase>();
         return services;
     }
+
+    public static IEndpointRouteBuilder MapMatchesEndpoints(this IEndpointRouteBuilder app) =>
+        app.MapPlayerMatchEndpoints();
 }

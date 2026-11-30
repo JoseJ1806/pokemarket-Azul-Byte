@@ -25,6 +25,11 @@ public sealed class CubeMovement
     // Cuándo ocurrió (UTC).
     public DateTimeOffset CreatedAt { get; private set; }
 
+    // Partida que lo causó (apuesta o recompensa), o null si no viene de una partida. Un
+    // índice único sobre (MatchId, PlayerId, Reason) impide aplicar dos veces el mismo
+    // movimiento de una partida (US #136: recompensas exactamente una vez).
+    public Guid? MatchId { get; private set; }
+
     private CubeMovement()
     {
     }
@@ -38,4 +43,25 @@ public sealed class CubeMovement
             Reason = CubeMovementReason.InitialGrant,
             CreatedAt = createdAt,
         };
+
+    // MÉTODO DE FÁBRICA de un movimiento por el resultado de una partida (US #136).
+    public static CubeMovement CreateForMatch(
+        Guid playerId,
+        int amount,
+        CubeMovementReason reason,
+        Guid matchId,
+        DateTimeOffset createdAt)
+    {
+        if (amount == 0)
+            throw new ArgumentOutOfRangeException(nameof(amount), "Un movimiento de cubos no puede ser de 0.");
+
+        return new()
+        {
+            PlayerId = playerId,
+            Amount = amount,
+            Reason = reason,
+            MatchId = matchId,
+            CreatedAt = createdAt,
+        };
+    }
 }

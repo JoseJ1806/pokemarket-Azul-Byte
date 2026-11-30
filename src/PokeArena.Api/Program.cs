@@ -385,6 +385,8 @@ app.MapLocationsEndpoints();
 app.MapIdentityEndpoints();
 app.MapCollectionEndpoints();
 app.MapMatchmakingEndpoints();
+// GET /api/me/matches/{id} y POST .../surrender (rendirse, US #135 y #136).
+app.MapMatchesEndpoints();
 
 app.Run();
 

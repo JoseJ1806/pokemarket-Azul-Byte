@@ -39,4 +39,14 @@ public sealed class CardCopy
             Origin = CopyOrigin.Initial,
             AcquiredAt = acquiredAt,
         };
+
+    // MÉTODO DE FÁBRICA de la carta de recompensa por ganar una partida (US #136).
+    public static CardCopy CreateReward(Guid playerId, int cardId, DateTimeOffset acquiredAt) =>
+        new()
+        {
+            PlayerId = playerId,
+            CardId = cardId,
+            Origin = CopyOrigin.Reward,
+            AcquiredAt = acquiredAt,
+        };
 }

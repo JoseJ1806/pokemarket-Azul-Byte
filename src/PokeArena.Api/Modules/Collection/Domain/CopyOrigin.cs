@@ -8,6 +8,8 @@ namespace PokeArena.Api.Modules.Collection.Domain;
 public enum CopyOrigin
 {
     // Recibida en la entrega de la colección inicial (US Recibir colección inicial).
-    // Cuando existan las recompensas por partida se agregará aquí el valor Reward.
     Initial,
+
+    // Carta de recompensa por ganar una partida clasificatoria (US #136).
+    Reward,
 }
