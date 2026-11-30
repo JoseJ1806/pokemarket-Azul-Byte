@@ -384,7 +384,6 @@ app.MapLocationsEndpoints();
 // POST /api/auth/google y GET /api/me (Sprint 2, Inicio de sesión con proveedor).
 app.MapIdentityEndpoints();
 app.MapCollectionEndpoints();
-app.MapMatchesEndpoints();
 app.MapMatchmakingEndpoints();
 
 app.Run();

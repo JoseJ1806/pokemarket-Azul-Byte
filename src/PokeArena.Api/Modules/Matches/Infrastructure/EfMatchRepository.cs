@@ -16,6 +16,18 @@ public sealed class EfMatchRepository(PokeArenaDbContext db) : IMatchRepository
     public Task<bool> LocationIsAvailableAsync(int locationId, CancellationToken cancellationToken) =>
         db.Locations.AsNoTracking().AnyAsync(location => location.Id == locationId && location.IsAvailable, cancellationToken);
 
+    // El filtro por PlayerId es lo que impide usar el deck de otro jugador.
+    public async Task<IReadOnlyList<int>?> FindDeckCardIdsAsync(
+        Guid playerId,
+        Guid deckId,
+        CancellationToken cancellationToken)
+    {
+        var deck = await db.Decks.AsNoTracking()
+            .Include(item => item.Cards)
+            .SingleOrDefaultAsync(item => item.Id == deckId && item.PlayerId == playerId, cancellationToken);
+        return deck?.Cards.Select(card => card.CardId).Order().ToList();
+    }
+
     public async Task<IReadOnlyList<int>> GetOwnedCardIdsAsync(
         Guid playerId,
         IReadOnlyList<int> cardIds,
