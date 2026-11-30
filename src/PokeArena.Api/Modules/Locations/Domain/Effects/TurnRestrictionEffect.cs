@@ -33,4 +33,35 @@ public sealed class TurnRestrictionEffect : ILocationEffectType
 
         return EffectValidation.Valid(JsonSerializer.Serialize(new { turnos = turns }));
     }
+
+    // Turnos restringidos de una ubicación YA GUARDADA: los de su efecto RestriccionPorTurno,
+    // ordenados, o ninguno si tiene otro efecto o no tiene efecto. Lo usa el módulo Partida para
+    // saber si una ubicación permite jugar cartas (US #129). Los parámetros se validaron al crear
+    // la ubicación; si aun así no se pueden leer, se tratan como sin restricción.
+    public static IReadOnlyList<int> RestrictedTurns(string? effectType, string? effectParameters)
+    {
+        if (effectType != EffectName || string.IsNullOrWhiteSpace(effectParameters))
+            return [];
+
+        try
+        {
+            using var document = JsonDocument.Parse(effectParameters);
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty("turnos", out var list)
+                || list.ValueKind != JsonValueKind.Array)
+                return [];
+
+            return list.EnumerateArray()
+                .Where(item => item.ValueKind == JsonValueKind.Number && item.TryGetInt32(out _))
+                .Select(item => item.GetInt32())
+                .Where(turn => turn is >= 1 and <= LocationRules.TotalTurns)
+                .Distinct()
+                .Order()
+                .ToList();
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
 }

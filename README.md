@@ -11,7 +11,7 @@
 - `src/PokeArena.Api/Shared/`: manejo de errores con formato único (`DomainError` y `ProblemResults`).
 - `src/PokeArena.Api/Data/`: `DbContext` y factoría usada por Entity Framework Core para conectarse a PostgreSQL.
 - `src/PokeArena.Api/Migrations/`: cambios versionados del esquema de la base de datos. Los archivos `*.Designer.cs` son generados por EF Core y no se editan manualmente.
-- `src/PokeArena.GameEngine/`: espacio reservado para reglas del juego que todavía no forman parte de esta funcionalidad.
+- `src/PokeArena.GameEngine/`: motor de juego, sin dependencias de la API, la base de datos ni HTTP. Desde Iniciar partida (US #129) tiene las reglas de la preparación y del inicio de cada turno: `LocationSelector` elige al azar 3 ubicaciones distintas con al menos 2 que permitan jugar cartas, `DeckShuffler` baraja cada deck, `TurnRules` calcula la mano (3 iniciales y 1 robo por turno hasta 7), el cementerio y la energía de cada turno (2 a 7 más la de las ubicaciones), y `MatchTimeline` deduce de la hora la cuenta regresiva de 5 segundos y el turno en curso (6 turnos de 30 segundos). Los números están en `GameRules`.
 - `tests/PokeArena.Tests/`: pruebas de integración que levantan la API (seguridad, filtros, contrato JSON, paginación, creación, validación de imágenes, ciclos de evolución y concurrencia) y pruebas unitarias del caso de uso Crear Carta con dobles de prueba.
 - `compose.yaml`: inicia PostgreSQL local para desarrollo y pruebas.
 - `.gitignore`: evita incluir compilados, cachés y configuraciones locales en Git.
@@ -33,6 +33,12 @@ datos y se aplican en este orden:
 6. `20261021211949_AddAbilityAffectedType`: agrega el tipo afectado por la habilidad a `abilities` y a `cards`.
 7. `20261024232616_CreateLocations`: crea la tabla `locations`.
 8. `20261107073901_AddPlayerAccounts`: crea la tabla `player_accounts` con el índice único sobre proveedor e identificador del proveedor (Sprint 2, inicio de sesión).
+9. `20261109025046_CreateCollection`: crea las tablas de la colección: `card_copies`, `initial_deliveries`, `cube_movements` y `cube_balances`.
+10. `20261123192832_CreateMatches`: crea la tabla `matches`.
+11. `20261124002545_AddDecks`: crea las tablas `decks` y `deck_cards`.
+12. `20261125170000_CreateMatchSearches`: crea la tabla `match_searches`, la fila de búsqueda de partida.
+13. `20261129200000_AddMatchResults`: agrega el resultado de la partida, las estadísticas del jugador y los movimientos de cubos ligados a una partida.
+14. `20261130022708_AddMatchSetup`: agrega la preparación de la partida (US #129): las 3 ubicaciones copiadas del catálogo, el orden barajado de cada deck y el inicio del turno 1. Reemplaza la columna `LocationId`.
 
 También debe conservarse `PokeArenaDbContextModelSnapshot.cs`, que Entity Framework
 usa para comparar el modelo actual con futuras migraciones. Los archivos

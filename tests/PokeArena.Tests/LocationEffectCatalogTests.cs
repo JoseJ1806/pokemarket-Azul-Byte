@@ -100,4 +100,25 @@ public class LocationEffectCatalogTests
     {
         Assert.NotNull(CreateCatalog().Validate("RestriccionPorTurno", "no es json").Error);
     }
+
+    // US #129: la partida lee los turnos restringidos de una ubicación guardada (PostgreSQL puede
+    // devolver el jsonb con otros espacios) para saber si permite jugar cartas.
+    [Fact]
+    public void RestrictedTurns_AreReadFromAStoredTurnRestriction()
+    {
+        Assert.Equal([1, 3], TurnRestrictionEffect.RestrictedTurns("RestriccionPorTurno", "{\"turnos\": [3, 1]}"));
+        Assert.Equal(
+            [1, 2, 3, 4, 5, 6],
+            TurnRestrictionEffect.RestrictedTurns("RestriccionPorTurno", "{\"turnos\":[1,2,3,4,5,6]}"));
+    }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("BonificacionPorTipo", "{\"tipo\":\"Fuego\",\"cantidad\":3}")]
+    [InlineData("RestriccionPorTurno", "no es json")]
+    [InlineData("RestriccionPorTurno", "{\"otro\":[1]}")]
+    public void WithoutAReadableTurnRestriction_NoTurnIsRestricted(string? effectType, string? parameters)
+    {
+        Assert.Empty(TurnRestrictionEffect.RestrictedTurns(effectType, parameters));
+    }
 }

@@ -670,8 +670,8 @@ public sealed record StoredMatch(
     IReadOnlyList<int> OpponentCardIds);
 
 // FACTORÍA: la API completa en memoria con su propia base (pokearena_matchmaking_tests), el
-// Google falso y el reloj de prueba. Prepara 20 cartas Comunes (para la colección inicial) y
-// una ubicación disponible (para crear partidas).
+// Google falso y el reloj de prueba. Prepara 20 cartas Comunes (para la colección inicial) y el
+// catálogo de ubicaciones de SeedLocations (para crear partidas, US #129).
 public sealed class MatchmakingApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 {
     private const string ConnectionString =
@@ -680,6 +680,48 @@ public sealed class MatchmakingApiFactory : WebApplicationFactory<Program>, IAsy
     public MatchmakingTestClock Clock { get; } = new();
 
     public ScriptedRandomSource Random { get; } = new();
+
+    // Catálogo de ubicaciones de las pruebas, en el orden en que se guardan (ids 1 a 5): las 3
+    // primeras permiten jugar cartas y las 2 últimas no (límite 0 y restringida en los 6 turnos).
+    // Las que no permiten jugar dan energía fija para comprobar que igual cuenta. Cada lectura
+    // arma objetos nuevos, así guardarlos no cambia los de otra prueba.
+    public static IReadOnlyList<Location> SeedLocations =>
+    [
+        SeedLocation("Arena de pruebas", cardLimit: 4, LocationRules.EnergyModeFixed, energyAmount: 0),
+        SeedLocation("Bosque de pruebas", cardLimit: 3, LocationRules.EnergyModeFixed, energyAmount: 1),
+        SeedLocation("Volcán de pruebas", cardLimit: 2, LocationRules.EnergyModePerCard, energyAmount: 2),
+        SeedLocation("Cueva sellada", cardLimit: 0, LocationRules.EnergyModeFixed, energyAmount: 3),
+        SeedLocation(
+            "Templo vedado",
+            cardLimit: 2,
+            LocationRules.EnergyModeFixed,
+            energyAmount: 2,
+            effectType: "RestriccionPorTurno",
+            effectParameters: "{\"turnos\":[1,2,3,4,5,6]}"),
+    ];
+
+    private static Location SeedLocation(
+        string name,
+        int cardLimit,
+        string energyMode,
+        int energyAmount,
+        string? effectType = null,
+        string? effectParameters = null) =>
+        new()
+        {
+            Name = name,
+            Description = $"{name}: ubicación de las pruebas del emparejamiento.",
+            ImageUrl = $"/uploads/locations/{name.Replace(' ', '-')}-large.png",
+            ThumbnailUrl = $"/uploads/locations/{name.Replace(' ', '-')}-small.webp",
+            ImageStatus = LocationImageStatus.Ready,
+            IsAvailable = true,
+            IdempotencyKey = $"emparejamiento-{name}",
+            CardLimit = cardLimit,
+            EnergyMode = energyMode,
+            EnergyAmount = energyAmount,
+            EffectType = effectType,
+            EffectParameters = effectParameters,
+        };
 
     public MatchmakingApiFactory()
     {
@@ -727,30 +769,42 @@ public sealed class MatchmakingApiFactory : WebApplicationFactory<Program>, IAsy
             ImageUrl = $"/uploads/cards/EMP-{number:000}-large.png",
             ThumbnailUrl = $"/uploads/cards/EMP-{number:000}-small.webp",
         }));
-        db.Locations.Add(new Location
+        // Una por una, para que los ids queden en el orden de SeedLocations.
+        foreach (var location in SeedLocations)
         {
-            Name = "Arena de pruebas",
-            Description = "Ubicación para las pruebas del emparejamiento.",
-            ImageUrl = "/uploads/locations/arena-large.png",
-            ThumbnailUrl = "/uploads/locations/arena-small.webp",
-            ImageStatus = LocationImageStatus.Ready,
-            IsAvailable = true,
-            IdempotencyKey = "emparejamiento-ubicacion-1",
-            CardLimit = 4,
-            EnergyMode = LocationRules.EnergyModeFixed,
-            EnergyAmount = 0,
-        });
-        await db.SaveChangesAsync();
+            db.Locations.Add(location);
+            await db.SaveChangesAsync();
+        }
     }
 
-    // Cada prueba empieza con la fila y las partidas vacías, el reloj en la hora real y la
-    // ubicación disponible. Los jugadores de pruebas anteriores no estorban: nadie los consulta.
+    // Cada prueba empieza con la fila y las partidas vacías, el reloj en la hora real y todas las
+    // ubicaciones disponibles. Los jugadores de pruebas anteriores no estorban: nadie los consulta.
     public async Task ResetAsync()
     {
         Clock.Reset();
         Random.Clear();
         await ExecuteSqlAsync("TRUNCATE TABLE match_searches, matches;");
         await SetLocationsAvailableAsync(true);
+    }
+
+    // Deja disponibles solo las ubicaciones con esos nombres.
+    public Task SetAvailableLocationsAsync(params string[] names) =>
+        ExecuteSqlAsync("UPDATE locations SET \"IsAvailable\" = (\"Name\" = ANY({0}))", (object)names);
+
+    // Las ubicaciones del catálogo por nombre, con su id.
+    public async Task<Dictionary<string, int>> GetLocationIdsAsync()
+    {
+        using var scope = Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<PokeArenaDbContext>();
+        return await db.Locations.AsNoTracking().ToDictionaryAsync(location => location.Name, location => location.Id);
+    }
+
+    // La partida tal como quedó guardada, con su preparación.
+    public async Task<PokeArena.Api.Modules.Matches.Domain.Match> GetStoredMatchAsync(Guid matchId)
+    {
+        using var scope = Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<PokeArenaDbContext>();
+        return await db.Matches.AsNoTracking().SingleAsync(match => match.Id == matchId);
     }
 
     public Task SetCubesAsync(Guid playerId, int balance) =>

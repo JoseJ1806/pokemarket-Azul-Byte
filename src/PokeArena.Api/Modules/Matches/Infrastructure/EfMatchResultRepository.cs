@@ -36,6 +36,31 @@ public sealed class EfMatchResultRepository(
             .Select(card => new RewardCardSummary(card.Id, card.Name, card.Rarity, card.ThumbnailUrl))
             .SingleOrDefaultAsync(cancellationToken);
 
+    // Una sola consulta para todas las cartas visibles del tablero (US #129).
+    public async Task<IReadOnlyDictionary<int, MatchCardView>> FindCardsAsync(
+        IReadOnlyCollection<int> cardIds,
+        CancellationToken cancellationToken)
+    {
+        if (cardIds.Count == 0)
+            return new Dictionary<int, MatchCardView>();
+
+        var ids = cardIds.Distinct().ToArray();
+        return await db.Cards.AsNoTracking()
+            .Where(card => ids.Contains(card.Id))
+            .Select(card => new MatchCardView(
+                card.Id,
+                card.Code,
+                card.Name,
+                card.Cost,
+                card.Power,
+                card.Type,
+                card.Rarity,
+                card.ThumbnailUrl,
+                card.AbilityTrigger,
+                card.AbilityEffect))
+            .ToDictionaryAsync(card => card.CardId, cancellationToken);
+    }
+
     public async Task<IMatchFinishScope> BeginFinishAsync(Guid matchId, CancellationToken cancellationToken)
     {
         var transaction = await db.Database.BeginTransactionAsync(cancellationToken);

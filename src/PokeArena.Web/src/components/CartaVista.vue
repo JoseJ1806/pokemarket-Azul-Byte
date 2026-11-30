@@ -17,8 +17,14 @@
 //
 // Eventos: el componente NO declara eventos propios. Los eventos nativos que se pongan en
 // la etiqueta (@click, @mouseenter, @focusin) pasan al elemento raíz automáticamente.
+//
+// Imagen que no carga: si el archivo no existe o falla (por ejemplo, las cartas de prueba de
+// CargaDatos apuntan a una imagen de ejemplo que no está), se muestra "Sin imagen", igual que
+// cuando la carta no tiene imagen, en vez del ícono de imagen rota con el nombre repetido.
 
-defineProps({
+import { ref, watch } from "vue";
+
+const props = defineProps({
   // Datos básicos (obligatorios).
   nombre: { type: String, required: true },
   tipo: { type: String, required: true },
@@ -27,6 +33,8 @@ defineProps({
   imagen: { type: String, default: null },
   // Poder de la carta. Si es null, no se muestra (la colección no lo necesita).
   poder: { type: Number, default: null },
+  // Costo de energía de la carta. Si es null, no se muestra (lo usa la mano en la partida).
+  costo: { type: Number, default: null },
   // Cantidad de copias que tiene el jugador. Se dibuja como una insignia "xN" en la
   // esquina, y solo cuando hay más de una.
   copias: { type: Number, default: null },
@@ -37,15 +45,25 @@ defineProps({
   // Dibuja un contorno alrededor de la carta (por ejemplo, la carta elegida en una lista).
   seleccionada: { type: Boolean, default: false },
 });
+
+// true cuando el navegador no pudo cargar la imagen. Si cambia la dirección, se vuelve a intentar.
+const imagenRota = ref(false);
+watch(
+  () => props.imagen,
+  () => {
+    imagenRota.value = false;
+  },
+);
 </script>
 
 <template>
   <article class="carta" :class="{ seleccionada }">
-    <img v-if="imagen" :src="imagen" :alt="nombre" />
+    <img v-if="imagen && !imagenRota" :src="imagen" :alt="nombre" @error="imagenRota = true" />
     <div v-else class="sin-imagen">Sin imagen</div>
 
     <strong>{{ nombre }}</strong>
     <span class="detalle">{{ tipo }} · {{ rareza }}</span>
+    <span v-if="costo !== null" class="detalle">Costo: {{ costo }}</span>
     <span v-if="poder !== null" class="detalle">Poder: {{ poder }}</span>
     <span
       v-if="etiqueta"

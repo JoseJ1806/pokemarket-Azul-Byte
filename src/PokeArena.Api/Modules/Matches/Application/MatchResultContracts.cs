@@ -12,6 +12,7 @@ public sealed record RewardCardSummary(int CardId, string Name, string Rarity, s
 // cambios son 0. Al terminar, cada jugador ve su propio resultado:
 // - el ganador: Elo +3, la apuesta (+4) y su carta o 20 cubos;
 // - el perdedor: Elo +0 y la apuesta perdida (-4).
+// Board es el tablero (US #129): fase, turno y su tiempo, ubicaciones, mano, energía y cementerios.
 public sealed record MatchView(
     Guid MatchId,
     string Status,
@@ -23,9 +24,10 @@ public sealed record MatchView(
     int EloChange,
     int StakeCubes,
     int RewardCubes,
-    RewardCardSummary? RewardCard)
+    RewardCardSummary? RewardCard,
+    MatchBoardView Board)
 {
-    public static MatchView From(Match match, Guid playerId, RewardCardSummary? rewardCard)
+    public static MatchView From(Match match, Guid playerId, RewardCardSummary? rewardCard, MatchBoardView board)
     {
         var settlement = match.SettlementFor(playerId);
         return new MatchView(
@@ -39,7 +41,8 @@ public sealed record MatchView(
             settlement?.EloChange ?? 0,
             settlement?.StakeCubes ?? 0,
             settlement?.RewardCubes ?? 0,
-            settlement?.RewardCardId is null ? null : rewardCard);
+            settlement?.RewardCardId is null ? null : rewardCard,
+            board);
     }
 }
 
@@ -74,6 +77,12 @@ public interface IMatchResultRepository
     Task<Match?> FindAsync(Guid matchId, CancellationToken cancellationToken);
 
     Task<RewardCardSummary?> FindCardAsync(int cardId, CancellationToken cancellationToken);
+
+    // Las cartas que el jugador puede ver en el tablero (su mano, las ubicaciones y los
+    // cementerios), por id. Una carta que ya no esté en el catálogo simplemente no aparece.
+    Task<IReadOnlyDictionary<int, MatchCardView>> FindCardsAsync(
+        IReadOnlyCollection<int> cardIds,
+        CancellationToken cancellationToken);
 
     // Abre la transacción que termina la partida y la BLOQUEA (SELECT ... FOR UPDATE). Si los
     // dos jugadores se rinden al mismo tiempo, el segundo espera al primero y luego ve la

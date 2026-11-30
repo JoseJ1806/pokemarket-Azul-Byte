@@ -25,6 +25,10 @@ const props = defineProps({
   versionToken: { type: Number, default: 0 },
 });
 
+// Avisa a App.vue que se guardó un deck nuevo, para que "Buscar partida" lo muestre en su
+// lista sin recargar la página.
+const emit = defineEmits(["deck-creado"]);
+
 // Cantidad de cartas de un deck. Es la misma regla que DeckRules.Size en la API.
 const TAMANO_DECK = 12;
 
@@ -130,6 +134,7 @@ async function guardar() {
     seleccion.value = [];
     decks.value = await listarMisDecks();
     aviso.value = `Deck "${deck.name}" guardado.`;
+    emit("deck-creado");
   } catch (e) {
     // Se muestra el mensaje de la API: dice qué cartas fallan o qué nombre choca.
     error.value = e.message;

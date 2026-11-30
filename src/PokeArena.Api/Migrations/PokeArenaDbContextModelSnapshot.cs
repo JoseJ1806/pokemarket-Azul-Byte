@@ -419,6 +419,10 @@ namespace PokeArena.Api.Migrations
                         .IsRequired()
                         .HasColumnType("jsonb");
 
+                    b.Property<string>("ChallengerDeckOrder")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
                     b.Property<Guid>("ChallengerPlayerId")
                         .HasColumnType("uuid");
 
@@ -440,13 +444,18 @@ namespace PokeArena.Api.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
-                    b.Property<int>("LocationId")
-                        .HasColumnType("integer");
+                    b.Property<string>("Locations")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
 
                     b.Property<Guid?>("LoserPlayerId")
                         .HasColumnType("uuid");
 
                     b.Property<string>("OpponentDeckCardIds")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("OpponentDeckOrder")
                         .IsRequired()
                         .HasColumnType("jsonb");
 
@@ -461,6 +470,9 @@ namespace PokeArena.Api.Migrations
 
                     b.Property<int>("Stake")
                         .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("StartsAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("Status")
                         .IsRequired()

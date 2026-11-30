@@ -79,11 +79,13 @@ public sealed class MatchesActiveMatchLookup(PokeArenaDbContext db) : IActiveMat
 // crea y los dos jugadores siguen en la búsqueda con el motivo.
 //
 // Llave de idempotencia: "matchmaking:" + PairingId. Si el emparejamiento se reintenta, se
-// recupera la misma partida en lugar de crear otra.
+// recupera la misma partida (con las mismas ubicaciones y el mismo orden de los decks) en lugar de
+// crear otra.
 //
-// Ubicación: StartMatchUseCase pide hoy UNA ubicación (ADR-006). Mientras la US #129 no elija
-// las 3 ubicaciones al azar, aquí se elige una de las disponibles a partir del PairingId, para
-// que un reintento elija la misma. Ningún dato del cliente influye en la elección.
+// Ubicaciones, orden de los decks y mano inicial: los decide StartMatchUseCase con el motor de
+// juego y el azar del servidor (US #129). Aquí solo se pasan los jugadores y sus decks. Si no hay
+// 3 ubicaciones que cumplan las reglas, la partida no se crea y los dos jugadores vuelven a la
+// búsqueda con un mensaje que explica la causa.
 public sealed class MatchesPairedMatchStarter(PokeArenaDbContext db, StartMatchUseCase startMatch)
     : IPairedMatchStarter
 {
@@ -99,25 +101,13 @@ public sealed class MatchesPairedMatchStarter(PokeArenaDbContext db, StartMatchU
         if (existingId is { } id)
             return PairedMatchOutcome.Started(id);
 
-        var locationIds = await db.Locations.AsNoTracking()
-            .Where(location => location.IsAvailable)
-            .OrderBy(location => location.Id)
-            .Select(location => location.Id)
-            .ToListAsync(cancellationToken);
-        if (locationIds.Count == 0)
-            return PairedMatchOutcome.Failed(
-                "Se encontró rival, pero no hay ubicaciones disponibles para crear la partida. Sigues en la búsqueda.");
-
-        var index = (int)(BitConverter.ToUInt32(request.PairingId.ToByteArray(), 0) % (uint)locationIds.Count);
-
         var result = await startMatch.ExecuteAsync(
             new StartMatchCommand(
                 idempotencyKey,
                 request.ChallengerId,
                 request.ChallengerDeckId,
                 request.OpponentId,
-                request.OpponentDeckId,
-                locationIds[index]),
+                request.OpponentDeckId),
             cancellationToken);
 
         return result.Error is { } error

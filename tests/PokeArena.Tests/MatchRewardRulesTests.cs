@@ -125,12 +125,11 @@ public sealed class MatchRewardRulesTests
             Guid.CreateVersion7(),
             Challenger,
             Opponent,
-            10,
             Enumerable.Range(1, 12).ToArray(),
             Enumerable.Range(101, 12).ToArray(),
-            Challenger,
+            [TestLocations.Playable(10), TestLocations.Playable(11), TestLocations.WithoutRoom(12)],
+            Enumerable.Range(1, 12).Reverse().ToArray(),
+            Enumerable.Range(101, 12).Reverse().ToArray(),
             "match-key",
-            DateTimeOffset.UtcNow,
-            "[1,2,3,4,5,6,7,8,9,10,11,12]",
-            "[101,102,103,104,105,106,107,108,109,110,111,112]");
+            DateTimeOffset.UtcNow);
 }
