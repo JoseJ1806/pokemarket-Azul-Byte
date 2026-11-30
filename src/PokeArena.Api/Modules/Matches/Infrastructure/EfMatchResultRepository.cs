@@ -110,17 +110,29 @@ public sealed class EfMatchResultRepository(
 
             foreach (var settlement in settlements)
             {
-                // SALDO: misma sentencia atómica que EfCollectionRepository. La restricción de la
-                // base (saldo >= 0) rechaza cualquier resultado negativo y deshace todo.
+                // SALDO: se suma en una sola sentencia atómica, en la misma transacción que los
+                // movimientos. La restricción de la base (saldo >= 0) rechaza cualquier resultado
+                // negativo y deshace todo.
+                //
+                // No se usa el UPSERT de EfCollectionRepository: PostgreSQL revisa la restricción
+                // sobre la fila propuesta del INSERT ANTES de ver el conflicto, así que restar
+                // la apuesta con un UPSERT siempre fallaría (-4 < 0). Todo jugador que llega a una
+                // partida ya tiene su fila de saldo (la crea la entrega inicial); el INSERT solo
+                // cubre una fila faltante con un monto positivo.
                 var cubes = settlement.StakeCubes + settlement.RewardCubes;
                 if (cubes != 0)
-                    await db.Database.ExecuteSqlRawAsync(
-                        "INSERT INTO cube_balances (\"PlayerId\", \"Balance\", \"UpdatedAt\") VALUES ({0}, {1}, {2}) " +
-                        "ON CONFLICT (\"PlayerId\") DO UPDATE SET " +
-                        "\"Balance\" = cube_balances.\"Balance\" + EXCLUDED.\"Balance\", " +
-                        "\"UpdatedAt\" = EXCLUDED.\"UpdatedAt\"",
+                {
+                    var updated = await db.Database.ExecuteSqlRawAsync(
+                        "UPDATE cube_balances SET \"Balance\" = \"Balance\" + {1}, \"UpdatedAt\" = {2} " +
+                        "WHERE \"PlayerId\" = {0}",
                         new object[] { settlement.PlayerId, cubes, now },
                         cancellationToken);
+                    if (updated == 0)
+                        await db.Database.ExecuteSqlRawAsync(
+                            "INSERT INTO cube_balances (\"PlayerId\", \"Balance\", \"UpdatedAt\") VALUES ({0}, {1}, {2})",
+                            new object[] { settlement.PlayerId, cubes, now },
+                            cancellationToken);
+                }
 
                 // ELO Y ESTADÍSTICAS (Identidad), sumando en la misma sentencia.
                 await db.Database.ExecuteSqlRawAsync(
