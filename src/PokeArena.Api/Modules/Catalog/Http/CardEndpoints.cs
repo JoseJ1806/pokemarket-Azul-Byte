@@ -26,7 +26,32 @@ public static class CardEndpoints
 
         return app;
     }
+    // Búsqueda de cartas con filtros combinables y paginación por cursor (US 2.1.2).
+    // Solo para administradores. Los errores salen en el formato único (ProblemDetails).
+    public static IEndpointRouteBuilder MapSearchCards(this IEndpointRouteBuilder app)
+    {
+        app.MapGet("/api/cards", SearchCardsAsync)
+            .WithName("SearchCards")
+            .RequireAuthorization(AdminAuthorization.PolicyName)
+            .Produces<SearchCardsResponse>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .Produces(StatusCodes.Status401Unauthorized)
+            .Produces(StatusCodes.Status403Forbidden);
 
+        return app;
+    }
+
+    // [AsParameters] arma SearchCardsQuery con los parámetros de la URL (q, code, cost, ...).
+    private static async Task<IResult> SearchCardsAsync(
+        [AsParameters] SearchCardsQuery query,
+        SearchCardsUseCase useCase,
+        CancellationToken cancellationToken)
+    {
+        var result = await useCase.ExecuteAsync(query, cancellationToken);
+        return result.Error is { } error
+            ? ProblemResults.From(error)
+            : Results.Ok(SearchCardsResponse.From(result));
+    }
     // Ficha de una carta con el detalle de su habilidad. Solo para administradores,
     // porque también muestra cartas cuya imagen está Pendiente o Fallida.
     public static IEndpointRouteBuilder MapGetCard(this IEndpointRouteBuilder app)

@@ -17,6 +17,9 @@ public static class CatalogModule
         services.AddScoped<ICardCatalogQuery, EfCardCatalogQuery>();
         services.AddScoped<CreateCardUseCase>();
         services.AddScoped<GetCardUseCase>();
+        // Buscar carta (US 2.1.2): el puerto con su adaptador y el caso de uso.
+        services.AddScoped<ICardSearchQuery, EfCardSearchQuery>();
+        services.AddScoped<SearchCardsUseCase>();
         services.AddScoped<GetCatalogQueryHandler>();
         services.AddScoped<ICatalogService>(serviceProvider =>
             new CachedCatalogService(
@@ -30,6 +33,7 @@ public static class CatalogModule
     {
         app.MapCreateCard();
         app.MapGetCard();
+        app.MapSearchCards();
         app.MapExploreCatalog();
         return app;
     }

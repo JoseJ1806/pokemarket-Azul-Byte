@@ -151,7 +151,47 @@ public class CardsSearchTests
             Assert.Equal(HttpStatusCode.OK,
                 (await client.GetAsync($"/api/cards?{query}")).StatusCode);
         }
+    [Fact]
+    public async Task SearchCards_WithoutAbilityIncludesCardsWithTheHab000Ability()
+    {
+        // Las cartas creadas desde el formulario guardan HAB-000 (no null). El filtro
+        // "Sin Habilidad" y el código HAB-000 deben encontrarlas.
+        await factory.AddCardWithAbilityAsync("SHB-01", "Carta Hab Cero", "HAB-000");
+        var client = CreateAdminClient();
 
+        foreach (var filter in new[] { "abilityCode=Sin%20Habilidad", "abilityCode=HAB-000" })
+        {
+            var json = await Get(client, $"q=Hab%20Cero&{filter}");
+            Assert.Equal(1, json.GetProperty("total").GetInt32());
+        }
+    }
+
+    [Fact]
+    public async Task SearchCards_InvalidCriterionUsesTheSingleErrorFormat()
+    {
+        // RNF-API-03: el rechazo trae el código del error y el criterio (campo) que lo causó.
+        var response = await CreateAdminClient().GetAsync("/api/cards?minCost=5&maxCost=2");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("invalid-range", document.RootElement.GetProperty("code").GetString());
+        Assert.Equal("minCost", document.RootElement.GetProperty("field").GetString());
+    }
+
+    [Fact]
+    public async Task SearchCards_RejectsACursorUsedWithOtherFilters()
+    {
+        var client = CreateAdminClient();
+        var first = await Get(client, "pageSize=1");
+        var cursor = first.GetProperty("nextCursor").GetString();
+
+        // El mismo cursor con un filtro distinto ya no corresponde a la búsqueda original.
+        var response = await client.GetAsync($"/api/cards?pageSize=1&type=Agua&cursor={cursor}");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("invalid-cursor", document.RootElement.GetProperty("code").GetString());
+    }
     private HttpClient CreateAdminClient()
     {
         // Agrega el rol Admin que el endpoint exige mediante su política.
@@ -240,7 +280,23 @@ public sealed class CardsApiFactory : WebApplicationFactory<Program>, IAsyncLife
         db.Cards.Add(new Card { Code = "NEW-01", Name = name, ImageStatus = "Pendiente", Cost = cost, Type = "Agua", Rarity = "Comun" });
         await db.SaveChangesAsync();
     }
-
+    public async Task AddCardWithAbilityAsync(string code, string name, string abilityCode)
+    {
+        // Carta con una habilidad concreta (por ejemplo HAB-000), para probar el filtro de habilidad.
+        using var scope = Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<PokeArenaDbContext>();
+        db.Cards.Add(new Card
+        {
+            Code = code,
+            Name = name,
+            ImageStatus = "Pendiente",
+            Cost = 1,
+            Type = "Agua",
+            Rarity = "Comun",
+            AbilityCode = abilityCode
+        });
+        await db.SaveChangesAsync();
+    }
     public async Task AddOwnedAvailableCardAsync(Guid playerId)
     {
         using var scope = Services.CreateScope();
