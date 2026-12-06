@@ -231,7 +231,7 @@ public class CreateLocationUseCaseTests
             new CostModifierEffect(types),
             new TurnRestrictionEffect()
         });
-        return new CreateLocationUseCase(repository, images, effects);
+        return new CreateLocationUseCase(repository, images, effects, NullLogger<CreateLocationUseCase>.Instance);
     }
 
     private static CreateLocationCommand ValidCommand() => new(

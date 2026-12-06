@@ -40,11 +40,35 @@ public sealed record CreateCardResult(Card? Card, bool IsReplay, DomainError? Er
 public sealed class CreateCardUseCase(
     ICardRepository cards,
     ProcessImageUseCase images,
-    ICatalogCache catalogCache)
+    ICatalogCache catalogCache,
+    ILogger<CreateCardUseCase> logger)
 {
     private const string ImagesFolder = "uploads/cards";
 
+    // Punto de entrada. Ejecuta el flujo y deja UNA línea de log con el resultado, de modo que los
+    // rechazos de negocio, los reintentos y las creaciones queden registrados en un solo lugar.
     public async Task<CreateCardResult> ExecuteAsync(CreateCardCommand command, CancellationToken cancellationToken)
+    {
+        var result = await ExecuteCoreAsync(command, cancellationToken);
+
+        if (result.Error is { } error)
+            logger.LogInformation("Creación de carta rechazada: {ErrorCode} (campo {Field}).", error.Code, error.Field);
+        else if (result.IsReplay)
+            logger.LogInformation("Reintento idempotente: la llave ya había creado la carta {Code}.", result.Card!.Code);
+        else if (result.Card!.ImageStatus == CardImageStatus.Failed)
+            // La carta existe pero no se puede usar hasta que tenga su miniatura.
+            logger.LogWarning("La carta {Code} se creó pero quedó no disponible: falló la imagen.", result.Card.Code);
+        else
+            logger.LogInformation(
+                "Carta {Code} creada (tipo {Type}, rareza {Rarity}).",
+                result.Card.Code,
+                result.Card.Type,
+                result.Card.Rarity);
+
+        return result;
+    }
+
+    private async Task<CreateCardResult> ExecuteCoreAsync(CreateCardCommand command, CancellationToken cancellationToken)
     {
         var validation = CreateCardValidator.Validate(command);
         if (validation.Error is { } validationError)
