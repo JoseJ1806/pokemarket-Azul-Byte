@@ -14,6 +14,7 @@ using PokeArena.Api.Modules.Catalog.Domain;
 using PokeArena.Api.Modules.Collection;  
 using PokeArena.Api.Modules.Matches;
 using PokeArena.Api.Modules.Matchmaking;
+using PokeArena.Api.Shared.Observability;
 
 // ARCHIVO PRINCIPAL DE LA API.
 // Aquí se registra la configuración, PostgreSQL y los módulos. La autenticación y la
@@ -23,6 +24,11 @@ using PokeArena.Api.Modules.Matchmaking;
 // Crea el constructor de la aplicación y carga appsettings, variables de entorno
 // y los servicios propios de ASP.NET Core.
 var builder = WebApplication.CreateBuilder(args);
+
+
+// OBSERVABILIDAD (Sprint 4): logs estructurados por consola con identificador de correlación y
+// manejador global de excepciones con ProblemDetails. Ver Shared/Observability.
+builder.AddObservability();
 
 // Registra la documentación OpenAPI disponible durante el desarrollo.
 builder.Services.AddOpenApi();
@@ -63,6 +69,11 @@ builder.Services.AddMatchmakingModule();
 
 // Construye la aplicación con todos los servicios registrados arriba.
 var app = builder.Build();
+
+
+// Debe ir PRIMERO: asigna el identificador de correlación, escribe una línea de log por solicitud
+// y atrapa las excepciones no controladas de todo lo que viene después.
+app.UseObservability();
 
 if (app.Environment.IsDevelopment())
 {
