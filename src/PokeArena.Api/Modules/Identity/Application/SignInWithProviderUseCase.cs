@@ -75,9 +75,14 @@ public sealed class SignInWithProviderUseCase(
         // PASO 2. Validar el token con el proveedor externo.
         var validation = await identityProvider.ValidateAsync(idToken, cancellationToken);
         if (validation.Error is { } providerError)
+        {
             // Token inválido (401) o proveedor caído (503). Todavía no se tocó la base de
             // datos, así que es imposible que quede una cuenta creada a medias.
+            // Es un Warning porque una ráfaga de rechazos puede ser un ataque o una caída de
+            // Google. Nunca se registra el token ni el correo, solo el código del error.
+            logger.LogWarning("Inicio de sesión rechazado: {ErrorCode}.", providerError.Code);
             return SignInResult.Failed(providerError);
+        }
 
         var identity = validation.Identity!;
 
@@ -105,6 +110,9 @@ public sealed class SignInWithProviderUseCase(
                 // cuenta entre nuestra búsqueda (paso 3) y nuestro guardado. El índice
                 // único de la base de datos rechazó la nuestra. Se busca de nuevo y se usa
                 // la que ganó, así la persona termina con exactamente una cuenta.
+                logger.LogInformation(
+                "Otra solicitud creó primero la cuenta de esta persona ({Provider}); se usa la existente.",
+                identity.Provider);
                 account = await accounts.FindByProviderAsync(identity.Provider, identity.Subject, cancellationToken)
                     ?? throw new InvalidOperationException(
                         "El índice único rechazó la cuenta, pero no se encontró la cuenta existente.");
@@ -134,6 +142,10 @@ public sealed class SignInWithProviderUseCase(
 
         // PASO 6. Emitir la credencial propia (JWT de PokéArena con expiración corta).
         var accessToken = tokens.Issue(account);
+        logger.LogInformation(
+        "El jugador {PlayerId} inició sesión (cuenta nueva: {IsNewAccount}).",
+        account.Id,
+        isNewAccount);
         return SignInResult.Succeeded(account, accessToken, isNewAccount, initialCollection);
     }
 }

@@ -41,7 +41,22 @@ public sealed class CreateDeckUseCase(
     TimeProvider clock,
     ILogger<CreateDeckUseCase> logger)
 {
+    // Punto de entrada. Ejecuta el flujo y deja UNA línea de log con el resultado: rechazo (con su
+    // código de error) o reintento idempotente. La creación exitosa ya se registra más abajo, donde
+    // se conoce el jugador. Así los errores de negocio quedan registrados en un solo lugar.
     public async Task<CreateDeckResult> ExecuteAsync(CreateDeckCommand command, CancellationToken cancellationToken)
+    {
+        var result = await ExecuteCoreAsync(command, cancellationToken);
+
+        if (result.Error is { } error)
+            logger.LogInformation("Creación de deck rechazada: {ErrorCode} (campo {Field}).", error.Code, error.Field);
+        else if (result.IsReplay)
+            logger.LogInformation("Reintento idempotente: la llave ya había creado el deck {DeckId}.", result.Deck!.Id);
+
+        return result;
+    }
+
+    private async Task<CreateDeckResult> ExecuteCoreAsync(CreateDeckCommand command, CancellationToken cancellationToken)
     {
         // El token de administrador de desarrollo tiene un "sub" que no es un Guid: es un
         // token válido pero no corresponde a un jugador.

@@ -265,7 +265,8 @@ public class CreateCardUseCaseTests
         new(
             repository,
             new ProcessImageUseCase(codec, store, NullLogger<ProcessImageUseCase>.Instance),
-            cache ?? new NoOpCatalogCache());
+            cache ?? new NoOpCatalogCache(),
+            NullLogger<CreateCardUseCase>.Instance);
 
     private static CreateCardCommand ValidCommand() => new(
         "key-1",

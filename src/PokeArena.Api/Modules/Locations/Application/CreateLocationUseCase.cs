@@ -35,11 +35,40 @@ public sealed record CreateLocationResult(Location? Location, bool IsReplay, Dom
 public sealed class CreateLocationUseCase(
     ILocationRepository locations,
     ProcessImageUseCase images,
-    LocationEffectCatalog effects)
+    LocationEffectCatalog effects,
+    ILogger<CreateLocationUseCase> logger)
 {
     private const string ImagesFolder = "uploads/locations";
 
+    // Punto de entrada. Ejecuta el flujo y deja UNA línea de log con el resultado, de modo que los
+    // rechazos de negocio, los reintentos y las creaciones queden registrados en un solo lugar.
     public async Task<CreateLocationResult> ExecuteAsync(
+        CreateLocationCommand command,
+        CancellationToken cancellationToken)
+    {
+        var result = await ExecuteCoreAsync(command, cancellationToken);
+
+        if (result.Error is { } error)
+            logger.LogInformation("Creación de ubicación rechazada: {ErrorCode} (campo {Field}).", error.Code, error.Field);
+        else if (result.IsReplay)
+            logger.LogInformation(
+                "Reintento idempotente: la llave ya había creado la ubicación {LocationId}.",
+                result.Location!.Id);
+        else if (result.Location!.ImageStatus == LocationImageStatus.Failed)
+            // La ubicación existe pero no se puede usar hasta que tenga su miniatura.
+            logger.LogWarning(
+                "La ubicación {LocationId} se creó pero quedó no disponible: falló la imagen.",
+                result.Location.Id);
+        else
+            logger.LogInformation(
+                "Ubicación {LocationId} creada (efecto {EffectType}).",
+                result.Location.Id,
+                result.Location.EffectType);
+
+        return result;
+    }
+
+    private async Task<CreateLocationResult> ExecuteCoreAsync(
         CreateLocationCommand command,
         CancellationToken cancellationToken)
     {
