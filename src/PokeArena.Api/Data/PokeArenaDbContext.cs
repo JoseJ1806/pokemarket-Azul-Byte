@@ -5,6 +5,7 @@ using PokeArena.Api.Modules.Identity.Domain;
 using PokeArena.Api.Modules.Locations.Domain;
 using PokeArena.Api.Modules.Matches.Domain;
 using PokeArena.Api.Modules.Matchmaking.Domain;
+using PokeArena.Api.Modules.Catalog.Infrastructure;
 
 namespace PokeArena.Api.Data;
 
@@ -46,6 +47,15 @@ public class PokeArenaDbContext(DbContextOptions<PokeArenaDbContext> options)
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        // Búsqueda de cartas: enlaza CardSearchSql.Unaccent con la función f_unaccent de
+        // PostgreSQL (creada en la migración AddCardSearchIndexes), la misma que usan los
+        // índices trigrama. No cambia el esquema: solo le dice a EF cómo traducir la llamada.
+        modelBuilder.HasDbFunction(typeof(CardSearchSql).GetMethod(
+                nameof(CardSearchSql.Unaccent), new[] { typeof(string) })!)
+            .HasName("f_unaccent")
+            .HasSchema("public")
+            .IsBuiltIn(false);
+            
         // Este bloque define cómo Card se convierte en la tabla cards: nombres,
         // tamaños, obligatoriedad, unicidad e índices para acelerar la búsqueda.
         modelBuilder.Entity<Card>(entity =>
