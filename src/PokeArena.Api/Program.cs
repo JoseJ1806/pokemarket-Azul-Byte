@@ -4,6 +4,8 @@ using System.Globalization;
 using System.Data;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Azure.Identity;
+using Azure.Extensions.AspNetCore.Configuration.Secrets;
 using PokeArena.Api.Data;
 using PokeArena.Api.Models;
 using PokeArena.Api.Modules.Catalog;
@@ -15,6 +17,7 @@ using PokeArena.Api.Modules.Collection;
 using PokeArena.Api.Modules.Matches;
 using PokeArena.Api.Modules.Matchmaking;
 using PokeArena.Api.Shared.Observability;
+using PokeArena.Api.Shared.Configuration;
 
 // ARCHIVO PRINCIPAL DE LA API.
 // Aquí se registra la configuración, PostgreSQL y los módulos. La autenticación y la
@@ -25,6 +28,15 @@ using PokeArena.Api.Shared.Observability;
 // y los servicios propios de ASP.NET Core.
 var builder = WebApplication.CreateBuilder(args);
 
+var keyVaultUri = builder.Configuration["KeyVault:VaultUri"];
+if (!string.IsNullOrWhiteSpace(keyVaultUri))
+{
+    builder.Configuration.AddAzureKeyVault(
+        new Uri(keyVaultUri),
+        new DefaultAzureCredential());
+}
+
+RequiredSecretValidator.Validate(builder.Configuration);
 
 // OBSERVABILIDAD (Sprint 4): logs estructurados por consola con identificador de correlación y
 // manejador global de excepciones con ProblemDetails. Ver Shared/Observability.
@@ -35,10 +47,20 @@ builder.Services.AddOpenApi();
 var redisConfiguration = builder.Configuration["Cache:Redis:Configuration"];
 if (!string.IsNullOrWhiteSpace(redisConfiguration))
 {
-    builder.Services.AddSingleton<StackExchange.Redis.IConnectionMultiplexer>(
-        StackExchange.Redis.ConnectionMultiplexer.Connect(redisConfiguration));
-    builder.Services.AddStackExchangeRedisCache(options =>
-        options.Configuration = redisConfiguration);
+    try
+    {
+        var redis = StackExchange.Redis.ConnectionMultiplexer.Connect(redisConfiguration);
+        builder.Services.AddSingleton<StackExchange.Redis.IConnectionMultiplexer>(redis);
+        builder.Services.AddStackExchangeRedisCache(options =>
+            options.Configuration = redisConfiguration);
+    }
+    catch (StackExchange.Redis.RedisConnectionException)
+    {
+        Console.Error.WriteLine(
+            "Redis no esta disponible; se usara caché local. "
+            + "No se imprimirán detalles de conexion ni valores secretos.");
+        builder.Services.AddDistributedMemoryCache();
+    }
 }
 else
 {

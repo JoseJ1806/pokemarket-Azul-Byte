@@ -223,6 +223,9 @@ public sealed class CardsApiFactory : WebApplicationFactory<Program>, IAsyncLife
     {
         // La clave solo existe dentro del proceso de pruebas; no es una credencial real.
         Environment.SetEnvironmentVariable("Jwt__SigningKey", "test-signing-key-that-is-long-enough");
+        Environment.SetEnvironmentVariable("ConnectionStrings__DefaultConnection", connectionString);
+        Environment.SetEnvironmentVariable("Cache__Redis__Configuration", "localhost:6379");
+        Environment.SetEnvironmentVariable("Partners__Delivery__SigningKey", "test-partner-signing-key-that-is-long-enough");
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -233,7 +236,9 @@ public sealed class CardsApiFactory : WebApplicationFactory<Program>, IAsyncLife
             configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:DefaultConnection"] = connectionString,
-                ["Jwt:SigningKey"] = "test-signing-key-that-is-long-enough"
+                ["Jwt:SigningKey"] = "test-signing-key-that-is-long-enough",
+                ["Cache:Redis:Configuration"] = "localhost:6379",
+                ["Partners:Delivery:SigningKey"] = "test-partner-signing-key-that-is-long-enough"
             }));
         builder.ConfigureServices(services =>
         {

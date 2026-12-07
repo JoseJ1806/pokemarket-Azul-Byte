@@ -12,6 +12,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="Azure.Extensions.AspNetCore.Configuration.Secrets" Version="1.5.2" />
+    <PackageReference Include="Azure.Identity" Version="1.21.0" />
     <PackageReference Include="Microsoft.Extensions.Caching.StackExchangeRedis" Version="10.0.13" />
     <!-- OpenAPI permite inspeccionar el endpoint durante el desarrollo. -->
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.13" />

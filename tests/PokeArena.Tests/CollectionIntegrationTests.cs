@@ -241,6 +241,9 @@ public sealed class CollectionApiFactory : WebApplicationFactory<Program>, IAsyn
         // arranca, antes de que se aplique la configuración en memoria (mismo truco que
         // AuthApiFactory y CardsApiFactory).
         Environment.SetEnvironmentVariable("Jwt__SigningKey", AuthApiFactory.SigningKey);
+        Environment.SetEnvironmentVariable("ConnectionStrings__DefaultConnection", ConnectionString);
+        Environment.SetEnvironmentVariable("Cache__Redis__Configuration", "localhost:6379");
+        Environment.SetEnvironmentVariable("Partners__Delivery__SigningKey", "test-partner-signing-key-that-is-long-enough");
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -250,7 +253,9 @@ public sealed class CollectionApiFactory : WebApplicationFactory<Program>, IAsyn
             configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:DefaultConnection"] = ConnectionString,
-                ["Jwt:SigningKey"] = AuthApiFactory.SigningKey
+                ["Jwt:SigningKey"] = AuthApiFactory.SigningKey,
+                ["Cache:Redis:Configuration"] = "localhost:6379",
+                ["Partners:Delivery:SigningKey"] = "test-partner-signing-key-that-is-long-enough"
             }));
         builder.ConfigureServices(services =>
         {
