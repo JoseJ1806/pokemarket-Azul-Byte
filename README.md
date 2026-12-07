@@ -60,7 +60,11 @@ docker compose up -d
 Configure una clave local para validar los JWT. No la incluya en el código fuente:
 
 ```powershell
-$env:Jwt__SigningKey = "clave-local-de-desarrollo-con-32-caracteres"
+cd src\PokeArena.Api
+dotnet user-secrets set "ConnectionStrings:DefaultConnection" "Host=localhost;Port=5432;Database=pokearena;Username=pokearena;Password=local_dev_password"
+dotnet user-secrets set "Jwt:SigningKey" "clave-local-de-desarrollo-con-32-caracteres"
+dotnet user-secrets set "Cache:Redis:Configuration" "localhost:6379"
+dotnet user-secrets set "Partners:Delivery:SigningKey" "clave-b2b-local-con-32-caracteres"
 ```
 
 Aplique las migraciones:

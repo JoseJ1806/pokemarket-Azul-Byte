@@ -41,11 +41,22 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
 
     env:
       ConnectionStrings__DefaultConnection: "Host=localhost;Port=5432;Database=pokearena;Username=pokearena;Password=local_dev_password"
       # Clave que solo existe dentro de esta ejecución. La API y el script del token usan la misma.
       Jwt__SigningKey: "clave-temporal-de-la-prueba-de-carga-en-ci"
+      Cache__Redis__Configuration: "localhost:6379"
+      Partners__Delivery__SigningKey: "clave-temporal-b2b-de-la-prueba-de-carga-en-ci"
       Jwt__Role: "Admin"
       BASE_URL: "http://localhost:5080"
 
