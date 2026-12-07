@@ -42,7 +42,8 @@ public sealed class GetMatchUseCase(
             return new MatchQueryResult(null, invalid);
 
         var playerId = request.Value!.PlayerId;
-        var match = await matches.FindAsync(matchId, cancellationToken);
+        // Solo el estado y el resultado, siempre de PostgreSQL; el resto sale de la caché (ADR-010).
+        var match = await matches.FindProgressAsync(matchId, cancellationToken);
         if (match is null || !match.HasPlayer(playerId))
             return new MatchQueryResult(null, MatchErrors.MatchNotFound());
 

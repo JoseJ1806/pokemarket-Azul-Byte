@@ -27,11 +27,11 @@ public sealed record MatchView(
     RewardCardSummary? RewardCard,
     MatchBoardView Board)
 {
-    public static MatchView From(Match match, Guid playerId, RewardCardSummary? rewardCard, MatchBoardView board)
+    public static MatchView From(MatchProgress match, Guid playerId, RewardCardSummary? rewardCard, MatchBoardView board)
     {
         var settlement = match.SettlementFor(playerId);
         return new MatchView(
-            match.Id,
+            match.MatchId,
             match.Status,
             match.Stake,
             match.RivalOf(playerId),
@@ -74,15 +74,16 @@ public static class MatchErrors
 // PUERTO: las partidas y sus resultados en la base de datos.
 public interface IMatchResultRepository
 {
-    Task<Match?> FindAsync(Guid matchId, CancellationToken cancellationToken);
+    // Los jugadores, el estado y el resultado de la partida, SIN la preparación (una lectura
+    // pequeña que se hace en cada consulta; ADR-010), o null si no existe.
+    Task<MatchProgress?> FindProgressAsync(Guid matchId, CancellationToken cancellationToken);
+
+    // Los datos fijos del tablero, armados desde PostgreSQL: la preparación y las cartas de los dos
+    // decks, en una sola consulta al catálogo. Una carta que ya no esté en el catálogo no aparece.
+    // Se usa cuando la caché no los tiene.
+    Task<MatchBoardData?> FindBoardDataAsync(Guid matchId, CancellationToken cancellationToken);
 
     Task<RewardCardSummary?> FindCardAsync(int cardId, CancellationToken cancellationToken);
-
-    // Las cartas que el jugador puede ver en el tablero (su mano, las ubicaciones y los
-    // cementerios), por id. Una carta que ya no esté en el catálogo simplemente no aparece.
-    Task<IReadOnlyDictionary<int, MatchCardView>> FindCardsAsync(
-        IReadOnlyCollection<int> cardIds,
-        CancellationToken cancellationToken);
 
     // Abre la transacción que termina la partida y la BLOQUEA (SELECT ... FOR UPDATE). Si los
     // dos jugadores se rinden al mismo tiempo, el segundo espera al primero y luego ve la

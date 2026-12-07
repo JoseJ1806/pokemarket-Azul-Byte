@@ -10,7 +10,8 @@ namespace PokeArena.Api.Modules.Matches;
 // La partida la crea el sistema (hoy, el emparejamiento) con StartMatchUseCase, nunca un cliente
 // directamente (US #129). El motor de juego la prepara: elige las ubicaciones y baraja los decks
 // con el azar del servidor. Los endpoints del módulo son solo para los jugadores de una partida:
-// consultarla (con el tablero) y rendirse (US #135 y #136).
+// consultarla (con el tablero) y rendirse (US #135 y #136). La consulta usa la caché de la partida
+// (ADR-010).
 public static class MatchesModule
 {
     public static IServiceCollection AddMatchesModule(this IServiceCollection services)
@@ -22,6 +23,12 @@ public static class MatchesModule
 
         services.AddScoped<IMatchResultRepository, EfMatchResultRepository>();
         services.AddScoped<MatchViewReader>();
+
+        // Caché de los datos fijos de la partida (ADR-010). Singleton: no guarda nada de la partida
+        // en memoria, solo usa IDistributedCache (Redis) y recuerda si debe pausarse tras una falla.
+        services.AddOptions<MatchBoardCacheOptions>().BindConfiguration(MatchBoardCacheOptions.SectionName);
+        services.AddSingleton<IMatchBoardCache, DistributedMatchBoardCache>();
+        services.AddScoped<MatchBoardSource>();
         services.AddScoped<GetMatchUseCase>();
         services.AddScoped<SurrenderMatchUseCase>();
         return services;

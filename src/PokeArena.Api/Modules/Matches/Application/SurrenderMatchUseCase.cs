@@ -82,7 +82,7 @@ public sealed class SurrenderMatchUseCase(
             var surrenderedBefore =
                 match.FinishReason == MatchRules.SurrenderReason && match.LoserPlayerId == playerId;
             return surrenderedBefore
-                ? new SurrenderMatchResult(await views.ReadAsync(match, playerId, cancellationToken), true, null)
+                ? new SurrenderMatchResult(await views.ReadAsync(match.Progress(), playerId, cancellationToken), true, null)
                 : Failed(MatchErrors.AlreadyFinished(match, playerId));
         }
 
@@ -98,7 +98,7 @@ public sealed class SurrenderMatchUseCase(
             "carta {CardId} o {RewardCubes} cubos de recompensa.",
             playerId, match.Id, winnerId, match.Stake, match.RewardCardId, match.RewardCubes);
 
-        return new SurrenderMatchResult(await views.ReadAsync(match, playerId, cancellationToken), false, null);
+        return new SurrenderMatchResult(await views.ReadAsync(match.Progress(), playerId, cancellationToken), false, null);
     }
 
     private async Task<WinnerReward> DrawRewardAsync(

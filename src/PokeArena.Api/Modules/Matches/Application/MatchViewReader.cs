@@ -12,30 +12,32 @@ namespace PokeArena.Api.Modules.Matches.Application;
 //    curso y cuánto le queda. Una partida terminada queda como estaba al terminar.
 // 2. Con la preparación guardada, TurnRules calcula el estado de cada jugador al inicio de ese
 //    turno: mano, deck, cementerio, cartas en las ubicaciones y energía. No se escribe nada.
-// 3. Solo se buscan en el catálogo las cartas que el jugador puede ver: su mano, las ubicaciones y
-//    los cementerios. Del deck (propio o del rival) y de la mano del rival solo salen cantidades.
-public sealed class MatchViewReader(IMatchResultRepository matches, TimeProvider clock)
+// 3. Solo se muestran las cartas que el jugador puede ver: su mano, las ubicaciones y los
+//    cementerios. Del deck (propio o del rival) y de la mano del rival solo salen cantidades.
+//
+// CACHÉ (ADR-010): la preparación y las cartas de los dos decks no cambian nunca, así que salen de
+// MatchBoardSource (Redis, o PostgreSQL si Redis no las tiene o no responde). El estado y el
+// resultado llegan en MatchProgress, leído siempre de PostgreSQL.
+public sealed class MatchViewReader(
+    IMatchResultRepository matches,
+    MatchBoardSource boards,
+    TimeProvider clock)
 {
     public const string FinishedPhase = "Finished";
 
-    public async Task<MatchView> ReadAsync(Match match, Guid playerId, CancellationToken cancellationToken)
+    public async Task<MatchView> ReadAsync(MatchProgress match, Guid playerId, CancellationToken cancellationToken)
     {
         var now = clock.GetUtcNow();
         var at = match.FinishedAt is { } finishedAt && finishedAt < now ? finishedAt : now;
         var moment = MatchTimeline.At(match.StartsAt, at);
 
-        var state = TurnRules.StateAt(match.ReadSetup(), moment.Turn);
+        var boardData = await boards.GetAsync(match.MatchId, cancellationToken);
+        var state = TurnRules.StateAt(boardData.ToSetup(), moment.Turn);
         var mine = match.IsChallenger(playerId) ? state.Challenger : state.Opponent;
         var rival = match.IsChallenger(playerId) ? state.Opponent : state.Challenger;
 
-        var visibleCardIds = mine.Hand
-            .Concat(mine.Graveyard)
-            .Concat(rival.Graveyard)
-            .Concat(mine.CardsAtLocations.SelectMany(cards => cards))
-            .Concat(rival.CardsAtLocations.SelectMany(cards => cards))
-            .Distinct()
-            .ToList();
-        var cards = await matches.FindCardsAsync(visibleCardIds, cancellationToken);
+        // Todas las cartas visibles son de los dos decks, así que ya están en los datos fijos.
+        var cards = boardData.CardsById();
 
         var rewardCard = match.RewardCardId is { } rewardCardId
             ? await matches.FindCardAsync(rewardCardId, cancellationToken)
@@ -50,7 +52,7 @@ public sealed class MatchViewReader(IMatchResultRepository matches, TimeProvider
             (int)GameRules.TurnDuration.TotalSeconds,
             match.IsFinished ? null : moment.EndsAt,
             match.IsFinished ? 0 : (long)Math.Ceiling(moment.TimeLeft.TotalMilliseconds),
-            LocationsView(match.ReadLocations(), moment.Turn, mine, rival, cards),
+            LocationsView(boardData.Locations, moment.Turn, mine, rival, cards),
             new MyMatchSide(
                 playerId,
                 mine.Energy,

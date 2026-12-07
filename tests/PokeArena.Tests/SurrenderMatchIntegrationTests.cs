@@ -2,6 +2,9 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.Extensions.Caching.Distributed;
+using Microsoft.Extensions.DependencyInjection;
+using PokeArena.Api.Modules.Matches.Infrastructure;
 
 namespace PokeArena.Tests;
 
@@ -206,6 +209,59 @@ public class SurrenderMatchIntegrationTests(MatchmakingApiFactory factory) : IAs
         Assert.Equal(JsonValueKind.Null, seenByFirst.GetProperty("outcome").ValueKind);
         Assert.Equal(second.Id, seenByFirst.GetProperty("rivalPlayerId").GetGuid());
         Assert.Equal(first.Id, seenBySecond.GetProperty("rivalPlayerId").GetGuid());
+    }
+
+    // ---------------------------------------------------- CACHÉ DE LA PARTIDA (ADR-010) ----
+
+    // Consultar la partida guarda en la caché los datos fijos del tablero (preparación y cartas),
+    // pero NUNCA el estado ni el resultado: cuando el rival se rinde, el otro lo ve en su siguiente
+    // consulta aunque la entrada de la caché siga ahí, sin invalidar nada.
+    [Fact]
+    public async Task ConsultingTheMatch_CachesTheFixedBoard_ButNeverTheResult()
+    {
+        var (first, second, matchId) = await MatchTwoPlayersAsync();
+        var cache = factory.Services.GetRequiredService<IDistributedCache>();
+
+        var inProgress = await GetMatchAsync(first, matchId);
+        var cached = await cache.GetStringAsync(DistributedMatchBoardCache.KeyFor(matchId));
+
+        Assert.Equal("Created", inProgress.GetProperty("status").GetString());
+        Assert.NotNull(cached);
+        var entry = JsonDocument.Parse(cached).RootElement;
+        Assert.Equal(matchId, entry.GetProperty("matchId").GetGuid());
+        Assert.Equal(3, entry.GetProperty("locations").GetArrayLength());
+        // Las cartas de los dos decks, sin repetir las que tengan en común.
+        var deckCards = first.CollectionCardIds.Take(12).Union(second.CollectionCardIds.Take(12)).Count();
+        Assert.Equal(deckCards, entry.GetProperty("cards").GetArrayLength());
+        Assert.False(entry.TryGetProperty("status", out _));
+        Assert.False(entry.TryGetProperty("winnerPlayerId", out _));
+
+        factory.Random.Enqueue(99);
+        Assert.Equal(HttpStatusCode.OK, (await SurrenderAsync(second, matchId)).StatusCode);
+
+        var finished = await GetMatchAsync(first, matchId);
+        Assert.Equal("Finished", finished.GetProperty("status").GetString());
+        Assert.Equal("Won", finished.GetProperty("outcome").GetString());
+        Assert.NotNull(await cache.GetStringAsync(DistributedMatchBoardCache.KeyFor(matchId)));
+    }
+
+    // Si la entrada no está (venció su TTL o se perdió la caché), la partida se arma desde
+    // PostgreSQL y se ve exactamente igual (RNF-DIS-04).
+    [Fact]
+    public async Task WithoutTheCacheEntry_TheMatchIsRebuiltFromPostgreSql_AndLooksTheSame()
+    {
+        var (first, _, matchId) = await MatchTwoPlayersAsync();
+        var cache = factory.Services.GetRequiredService<IDistributedCache>();
+        var before = await GetMatchAsync(first, matchId);
+
+        await cache.RemoveAsync(DistributedMatchBoardCache.KeyFor(matchId));
+        var after = await GetMatchAsync(first, matchId);
+
+        Assert.Equal(before.GetProperty("locations").GetRawText(), after.GetProperty("locations").GetRawText());
+        Assert.Equal(
+            before.GetProperty("me").GetProperty("hand").GetRawText(),
+            after.GetProperty("me").GetProperty("hand").GetRawText());
+        Assert.NotNull(await cache.GetStringAsync(DistributedMatchBoardCache.KeyFor(matchId)));
     }
 
     // -------------------------------------------------------------------- AYUDAS ----
