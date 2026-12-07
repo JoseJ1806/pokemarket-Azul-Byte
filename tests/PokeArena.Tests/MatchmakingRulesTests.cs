@@ -83,8 +83,8 @@ public class MatchmakingRulesTests
         var search = NewSearch();
         search.BeginPairing(Guid.NewGuid(), T0);
 
-        Assert.Throws<InvalidOperationException>(() => search.Cancel(T0));
-        Assert.Throws<InvalidOperationException>(() => search.Expire(T0));
+        Assert.Throws<MatchSearchTransitionException>(() => search.Cancel(T0));
+        Assert.Throws<MatchSearchTransitionException>(() => search.Expire(T0));
         Assert.False(search.IsInactive(T0 + TimeSpan.FromMinutes(5)));
     }
 
@@ -97,8 +97,8 @@ public class MatchmakingRulesTests
         var expired = NewSearch();
         expired.Expire(T0);
 
-        Assert.Throws<InvalidOperationException>(() => cancelled.BeginPairing(Guid.NewGuid(), T0));
-        Assert.Throws<InvalidOperationException>(() => expired.BeginPairing(Guid.NewGuid(), T0));
+        Assert.Throws<MatchSearchTransitionException>(() => cancelled.BeginPairing(Guid.NewGuid(), T0));
+        Assert.Throws<MatchSearchTransitionException>(() => expired.BeginPairing(Guid.NewGuid(), T0));
     }
 
     [Fact]

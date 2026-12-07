@@ -105,7 +105,7 @@ public sealed class MatchRewardRulesTests
         var match = NewMatch();
         match.Surrender(Challenger, WinnerReward.CubesInstead(), DateTimeOffset.UtcNow);
 
-        Assert.Throws<InvalidOperationException>(() =>
+        Assert.Throws<MatchStateException>(() =>
             match.Surrender(Opponent, WinnerReward.CubesInstead(), DateTimeOffset.UtcNow));
         Assert.Equal(Challenger, match.LoserPlayerId);
     }

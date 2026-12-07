@@ -10,6 +10,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using PokeArena.Api.Data;
 using PokeArena.Api.Models;
@@ -681,6 +682,9 @@ public sealed class MatchmakingApiFactory : WebApplicationFactory<Program>, IAsy
 
     public ScriptedRandomSource Random { get; } = new();
 
+    // Los logs que escribe la API (ADR-008), para revisarlos en las pruebas.
+    public RecordingLoggerProvider Logs { get; } = new();
+
     // Catálogo de ubicaciones de las pruebas, en el orden en que se guardan (ids 1 a 5): las 3
     // primeras permiten jugar cartas y las 2 últimas no (límite 0 y restringida en los 6 turnos).
     // Las que no permiten jugar dan energía fija para comprobar que igual cuenta. Cada lectura
@@ -751,6 +755,7 @@ public sealed class MatchmakingApiFactory : WebApplicationFactory<Program>, IAsy
             services.AddSingleton<TimeProvider>(Clock);
             services.RemoveAll<IRandomSource>();
             services.AddSingleton<IRandomSource>(Random);
+            services.AddSingleton<ILoggerProvider>(Logs);
         });
     }
 
@@ -788,6 +793,7 @@ public sealed class MatchmakingApiFactory : WebApplicationFactory<Program>, IAsy
     {
         Clock.Reset();
         Random.Clear();
+        Logs.Clear();
         await ExecuteSqlAsync("TRUNCATE TABLE match_searches, matches;");
         await SetLocationsAvailableAsync(true);
     }

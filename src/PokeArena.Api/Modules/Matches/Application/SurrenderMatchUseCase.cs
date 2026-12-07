@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using PokeArena.Api.Modules.Collection.Application;
 using PokeArena.Api.Modules.Matches.Domain;
 using PokeArena.Api.Shared;
@@ -27,20 +28,46 @@ namespace PokeArena.Api.Modules.Matches.Application;
 //
 // La respuesta es la misma que la de Consultar la partida (MatchViewReader): el resultado y el
 // tablero tal como quedó al rendirse.
+//
+// Logs (ADR-008): el término de la partida deja una línea con el ganador y lo que recibió; los
+// rechazos y los reintentos, una línea de nivel Information. Una falla al guardar (por ejemplo,
+// PostgreSQL caído) deshace la transacción entera y llega al manejador global.
 public sealed class SurrenderMatchUseCase(
     IMatchResultRepository matches,
     IRandomSource random,
     TimeProvider clock,
-    MatchViewReader views)
+    MatchViewReader views,
+    ILogger<SurrenderMatchUseCase> logger)
 {
+    // Punto de entrada: ejecuta el flujo y deja una línea de log con el rechazo o el reintento.
     public async Task<SurrenderMatchResult> ExecuteAsync(
         string? subject,
         Guid matchId,
         CancellationToken cancellationToken)
     {
+        var result = await ExecuteCoreAsync(subject, matchId, cancellationToken);
+
+        if (result.Error is { } error)
+            logger.LogInformation(
+                "Rendición rechazada en la partida {MatchId}: {ErrorCode}.", matchId, error.Code);
+        else if (result.IsReplay)
+            logger.LogInformation(
+                "Reintento de rendirse: la partida {MatchId} ya había terminado con esta rendición.", matchId);
+
+        return result;
+    }
+
+    private async Task<SurrenderMatchResult> ExecuteCoreAsync(
+        string? subject,
+        Guid matchId,
+        CancellationToken cancellationToken)
+    {
         // ---- PASO 1. Jugador ----
-        if (!Guid.TryParse(subject, out var playerId))
-            return Failed(MatchErrors.NotAPlayer());
+        var request = MatchPlayerValidator.Validate(subject, matchId);
+        if (request.Error is { } invalid)
+            return Failed(invalid);
+
+        var playerId = request.Value!.PlayerId;
 
         // ---- PASO 2. Bloquear la partida ----
         await using var scope = await matches.BeginFinishAsync(matchId, cancellationToken);
@@ -66,6 +93,10 @@ public sealed class SurrenderMatchUseCase(
         // ---- PASO 5. Terminar y aplicar todo junto ----
         match.Surrender(playerId, reward, clock.GetUtcNow());
         await scope.CommitAsync(cancellationToken);
+        logger.LogInformation(
+            "El jugador {PlayerId} se rindió en la partida {MatchId}. Gana {WinnerPlayerId}: apuesta de {Stake} cubos, " +
+            "carta {CardId} o {RewardCubes} cubos de recompensa.",
+            playerId, match.Id, winnerId, match.Stake, match.RewardCardId, match.RewardCubes);
 
         return new SurrenderMatchResult(await views.ReadAsync(match, playerId, cancellationToken), false, null);
     }

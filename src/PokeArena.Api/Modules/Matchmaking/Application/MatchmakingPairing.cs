@@ -27,6 +27,16 @@ namespace PokeArena.Api.Modules.Matchmaking.Application;
 // Como todos bloquean en orden de Id, dos solicitudes no deberían esperarse mutuamente. Si
 // PostgreSQL igual cancela el paso 1 por un bloqueo mutuo, no se cambió nada: se responde con el
 // estado actual de la búsqueda y la siguiente consulta lo vuelve a intentar.
+//
+// EXCEPCIONES Y LOGS (ADR-008). Lo que cambia el estado deja una línea: emparejar y vencer como
+// Information; reintentar un emparejamiento a medias y no poder crear la partida como Warning.
+// Solo hay dos excepciones que este paso atrapa a propósito, cada una registrada UNA vez:
+// - MatchSearchDeadlockException (paso 1): la transacción se deshizo entera, se reintenta en la
+//   siguiente consulta;
+// - cualquier falla de los pasos 2 y 3: las dos búsquedas quedan en Pairing y se recuperan a
+//   los 10 segundos, así que no se le muestra un 500 al jugador por algo que se arregla solo.
+// Cualquier otra excepción del paso 1 (por ejemplo, PostgreSQL caído) no se atrapa: llega al
+// manejador global, que la registra con el identificador de correlación.
 public sealed class MatchmakingPairing(
     IMatchSearchRepository searches,
     IPairedMatchStarter matchStarter,
@@ -100,6 +110,9 @@ public sealed class MatchmakingPairing(
                 // Dejó de consultar: queda fuera de la búsqueda y nunca se empareja (#128).
                 search.Expire(now);
                 await scope.CommitAsync(cancellationToken);
+                logger.LogInformation(
+                    "La búsqueda {SearchId} del jugador {PlayerId} venció por inactividad (última consulta {LastSeenAt}).",
+                    search.Id, search.PlayerId, search.LastSeenAt);
                 return (search, null);
             }
 
@@ -116,6 +129,10 @@ public sealed class MatchmakingPairing(
             }
 
             await scope.CommitAsync(cancellationToken);
+            if (request is not null)
+                logger.LogInformation(
+                    "Emparejamiento {PairingId}: búsquedas {SearchId} (Elo {Elo}) y {RivalSearchId} (Elo {RivalElo}).",
+                    request.PairingId, search.Id, search.Elo, rival!.Id, rival.Elo);
         }
         else if (search.Status == MatchSearchStatus.Pairing)
         {
@@ -126,15 +143,22 @@ public sealed class MatchmakingPairing(
             // emparejamiento lleva demasiado tiempo sin cerrarse.
             if (search.PairedAt is { } pairedAt && now - pairedAt >= MatchmakingRules.PairingRetryAfter)
             {
+                var pairingId = search.PairingId!.Value;
                 var partner = await scope.FindPartnerAsync(search, cancellationToken);
                 if (partner is null)
                 {
                     search.ReturnToWaiting("No se pudo completar el emparejamiento. Sigues en la búsqueda.");
+                    logger.LogWarning(
+                        "Emparejamiento {PairingId}: no se encontró la otra búsqueda; {SearchId} vuelve a la espera.",
+                        pairingId, search.Id);
                 }
                 else
                 {
-                    search.BeginPairing(search.PairingId!.Value, now);
-                    request = BuildRequest(search.PairingId.Value, search, partner);
+                    logger.LogWarning(
+                        "Emparejamiento {PairingId} sin cerrar desde {PairedAt}: se reintenta crear la partida.",
+                        pairingId, pairedAt);
+                    search.BeginPairing(pairingId, now);
+                    request = BuildRequest(pairingId, search, partner);
                 }
             }
 
@@ -173,7 +197,9 @@ public sealed class MatchmakingPairing(
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            // Las dos búsquedas quedan en Pairing y se reintenta en una consulta posterior.
+            // A propósito NO se relanza: las dos búsquedas quedan en Pairing y se reintenta en una
+            // consulta posterior (10 s). Se registra aquí, una sola vez, porque el manejador
+            // global no la va a ver.
             logger.LogError(
                 exception,
                 "Emparejamiento {PairingId}: falla al crear la partida o al cerrar el emparejamiento.",

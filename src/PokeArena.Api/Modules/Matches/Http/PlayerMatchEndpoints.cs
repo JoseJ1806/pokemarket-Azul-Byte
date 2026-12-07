@@ -20,6 +20,9 @@ namespace PokeArena.Api.Modules.Matches.Http;
 //                                             200 con el resultado; 200 otra vez si el mismo
 //                                             jugador repite (doble clic); 409 si el rival se
 //                                             rindió antes o la partida ya terminó.
+// Errores: los rechazos salen como ProblemDetails con su código (ProblemResults); un error
+// inesperado lo responde el manejador global como 500 internal-error con su identificador de
+// correlación (ADR-008). Aquí no hay try/catch.
 public static class PlayerMatchEndpoints
 {
     public static IEndpointRouteBuilder MapPlayerMatchEndpoints(this IEndpointRouteBuilder app)
@@ -32,14 +35,16 @@ public static class PlayerMatchEndpoints
             .WithName("GetMyMatch")
             .WithSummary("Consulta una partida propia: su tablero y, si terminó, su resultado.")
             .Produces<PlayerMatchResponse>(StatusCodes.Status200OK)
-            .ProducesProblem(StatusCodes.Status404NotFound);
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status500InternalServerError);
 
         group.MapPost("/{matchId:guid}/surrender", SurrenderAsync)
             .WithName("SurrenderMyMatch")
             .WithSummary("Se rinde: termina la partida, el rival gana y recibe sus recompensas.")
             .Produces<PlayerMatchResponse>(StatusCodes.Status200OK)
             .ProducesProblem(StatusCodes.Status404NotFound)
-            .ProducesProblem(StatusCodes.Status409Conflict);
+            .ProducesProblem(StatusCodes.Status409Conflict)
+            .ProducesProblem(StatusCodes.Status500InternalServerError);
 
         return app;
     }

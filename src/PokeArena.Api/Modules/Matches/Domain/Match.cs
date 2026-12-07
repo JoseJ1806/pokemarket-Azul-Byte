@@ -42,10 +42,6 @@ public sealed class Match
 
     public string Status { get; private set; } = MatchRules.CreatedStatus;
 
-    // Heredado de la primera versión de Iniciar partida. Los dos jugadores juegan cada turno al
-    // mismo tiempo, así que no se usa: queda con el desafiante.
-    public Guid CurrentTurnPlayerId { get; private set; }
-
     public string IdempotencyKey { get; private set; } = string.Empty;
     public DateTimeOffset CreatedAt { get; private set; }
 
@@ -89,12 +85,14 @@ public sealed class Match
     {
         if (locations.Count != GameRules.LocationsPerMatch
             || locations.Select(location => location.LocationId).Distinct().Count() != locations.Count)
-            throw new ArgumentException(
+            throw new MatchPreparationException(
                 $"La partida necesita {GameRules.LocationsPerMatch} ubicaciones distintas.", nameof(locations));
         if (!IsShuffleOf(challengerDeckOrder, challengerDeckCardIds))
-            throw new ArgumentException("El deck barajado del desafiante no tiene las cartas de su deck.", nameof(challengerDeckOrder));
+            throw new MatchPreparationException(
+                "El deck barajado del desafiante no tiene las cartas de su deck.", nameof(challengerDeckOrder));
         if (!IsShuffleOf(opponentDeckOrder, opponentDeckCardIds))
-            throw new ArgumentException("El deck barajado del rival no tiene las cartas de su deck.", nameof(opponentDeckOrder));
+            throw new MatchPreparationException(
+                "El deck barajado del rival no tiene las cartas de su deck.", nameof(opponentDeckOrder));
 
         return new Match
         {
@@ -108,7 +106,6 @@ public sealed class Match
             OpponentDeckOrder = JsonSerializer.Serialize(opponentDeckOrder),
             StartsAt = createdAt + GameRules.StartDelay,
             Status = MatchRules.CreatedStatus,
-            CurrentTurnPlayerId = challengerPlayerId,
             IdempotencyKey = idempotencyKey,
             CreatedAt = createdAt,
             Stake = MatchRules.InitialStake
@@ -150,9 +147,9 @@ public sealed class Match
     public void Surrender(Guid playerId, WinnerReward reward, DateTimeOffset now)
     {
         if (!HasPlayer(playerId))
-            throw new InvalidOperationException("El jugador no participa en esta partida.");
+            throw new MatchStateException(Id, $"El jugador {playerId} no participa en la partida {Id}.");
         if (IsFinished)
-            throw new InvalidOperationException("La partida ya terminó.");
+            throw new MatchStateException(Id, $"La partida {Id} ya terminó.");
 
         Status = MatchRules.FinishedStatus;
         FinishReason = MatchRules.SurrenderReason;

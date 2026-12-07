@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using PokeArena.Api.Modules.Collection.Application;
 using PokeArena.Api.Modules.Matches.Application;
 using PokeArena.Api.Modules.Matches.Domain;
@@ -118,7 +119,8 @@ public sealed class SurrenderMatchUseCaseTests
             repository,
             new FixedRandom(randomNumbers),
             TimeProvider.System,
-            new MatchViewReader(repository, TimeProvider.System));
+            new MatchViewReader(repository, TimeProvider.System),
+            NullLogger<SurrenderMatchUseCase>.Instance);
 
     private static FakeRepository NewRepository() => new(MatchRewardRulesTests.NewMatch());
 

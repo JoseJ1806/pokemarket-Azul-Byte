@@ -39,6 +39,8 @@ datos y se aplican en este orden:
 12. `20261125170000_CreateMatchSearches`: crea la tabla `match_searches`, la fila de búsqueda de partida.
 13. `20261129200000_AddMatchResults`: agrega el resultado de la partida, las estadísticas del jugador y los movimientos de cubos ligados a una partida.
 14. `20261130022708_AddMatchSetup`: agrega la preparación de la partida (US #129): las 3 ubicaciones copiadas del catálogo, el orden barajado de cada deck y el inicio del turno 1. Reemplaza la columna `LocationId`.
+15. `20261206180000_AddCardSearchIndexes`: agrega los índices de trigramas (`pg_trgm`) para buscar cartas por nombre sin importar las tildes (US 2.1.2).
+16. `20261207120000_RemoveMatchCurrentTurnPlayer`: quita la columna `CurrentTurnPlayerId` de `matches`, heredada de la primera versión de Iniciar partida y sin uso.
 
 También debe conservarse `PokeArenaDbContextModelSnapshot.cs`, que Entity Framework
 usa para comparar el modelo actual con futuras migraciones. Los archivos

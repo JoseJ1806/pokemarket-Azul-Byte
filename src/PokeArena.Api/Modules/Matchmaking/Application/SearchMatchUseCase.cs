@@ -10,7 +10,8 @@ public sealed record SearchMatchCommand(string? Subject, Guid? DeckId);
 // CASO DE USO: BUSCAR PARTIDA (US #127, módulo Emparejamiento).
 //
 // Orden del flujo:
-// 1. Valida el jugador y el deck: que lo indicó, que es suyo y que cumple RN-14. Solo lee.
+// 1. Valida la entrada (MatchmakingValidator: jugador de la sesión y deck indicado) y después,
+//    con lecturas, que el jugador exista y que el deck sea suyo y cumpla RN-14.
 // 2. Con el candado del jugador (transacción en PostgreSQL):
 //    a. Si ya tiene una búsqueda abierta con el MISMO deck, la devuelve (doble clic, dos
 //       pestañas o un reintento dejan una sola búsqueda). Con otro deck o en otro contexto,
@@ -21,6 +22,10 @@ public sealed record SearchMatchCommand(string? Subject, Guid? DeckId);
 //
 // La regla de una sola búsqueda abierta tiene dos barreras, como Crear Deck: el candado por
 // jugador y el índice único parcial de match_searches (ADR-007).
+//
+// Logs (ADR-008): cada rechazo deja UNA línea de nivel Information con su código, igual que Crear
+// Deck; la búsqueda nueva y el reintento también se registran. Un error inesperado (por ejemplo,
+// PostgreSQL caído) no se atrapa aquí: llega al manejador global, que lo registra una vez.
 public sealed class SearchMatchUseCase(
     IMatchSearchRepository searches,
     ISearchDeckLookup decks,
@@ -31,21 +36,33 @@ public sealed class SearchMatchUseCase(
     TimeProvider clock,
     ILogger<SearchMatchUseCase> logger)
 {
+    // Punto de entrada: ejecuta el flujo y deja una línea de log con el resultado.
     public async Task<MatchSearchResult> ExecuteAsync(SearchMatchCommand command, CancellationToken cancellationToken)
     {
-        // ---- PASO 1. Jugador y deck (solo lecturas) ----
-        if (!Guid.TryParse(command.Subject, out var playerId))
-            return MatchSearchResult.Failed(MatchmakingErrors.NotAPlayer());
+        var result = await ExecuteCoreAsync(command, cancellationToken);
+
+        if (result.Error is { } error)
+            logger.LogInformation(
+                "Búsqueda de partida rechazada: {ErrorCode} (campo {Field}).", error.Code, error.Field);
+        else if (result.IsReplay)
+            logger.LogInformation(
+                "Reintento de buscar partida: se devuelve la búsqueda abierta {SearchId}.", result.Search!.SearchId);
+
+        return result;
+    }
+
+    private async Task<MatchSearchResult> ExecuteCoreAsync(SearchMatchCommand command, CancellationToken cancellationToken)
+    {
+        // ---- PASO 1. Entrada, jugador y deck (solo lecturas) ----
+        var request = MatchmakingValidator.Search(command);
+        if (request.Error is { } invalid)
+            return MatchSearchResult.Failed(invalid);
+
+        var (playerId, deckId) = (request.Value!.PlayerId, request.Value.DeckId);
 
         var elo = await players.FindEloAsync(playerId, cancellationToken);
         if (elo is null)
             return MatchSearchResult.Failed(MatchmakingErrors.NotAPlayer());
-
-        if (command.DeckId is not { } deckId || deckId == Guid.Empty)
-            return MatchSearchResult.Failed(DomainError.Validation(
-                "deck-required",
-                "Debes seleccionar uno de tus decks para buscar partida.",
-                "deckId"));
 
         // Un deck de otro jugador se trata igual que uno inexistente (como en Crear Deck).
         var deck = await decks.FindAsync(playerId, deckId, cancellationToken);
@@ -121,8 +138,10 @@ public sealed class SearchMatchUseCase(
             }
             catch (OpenSearchAlreadyExistsException)
             {
-                // Última barrera: otra solicitud del jugador guardó una búsqueda abierta.
-                logger.LogInformation("El jugador {PlayerId} ya tenía una búsqueda abierta.", playerId);
+                // Última barrera: otra solicitud del jugador guardó una búsqueda abierta. Es un
+                // rechazo esperado (no un error): se responde 409 y el punto de entrada lo registra.
+                logger.LogInformation(
+                    "El índice de búsquedas abiertas rechazó una segunda búsqueda del jugador {PlayerId}.", playerId);
                 return MatchSearchResult.Failed(MatchmakingErrors.Conflict(
                     "search-already-open",
                     "Ya tienes una búsqueda abierta. Consulta tu búsqueda para ver su estado."));
@@ -130,8 +149,8 @@ public sealed class SearchMatchUseCase(
         }
 
         logger.LogInformation(
-            "El jugador {PlayerId} busca partida con el deck {DeckId} (Elo {Elo}).",
-            playerId, deck.DeckId, elo.Value);
+            "El jugador {PlayerId} abrió la búsqueda {SearchId} con el deck {DeckId} (Elo {Elo}).",
+            playerId, created.Id, deck.DeckId, elo.Value);
 
         // ---- PASO 3. Intentar emparejar de una vez ----
         var current = await pairing.ProcessAsync(created.Id, markSeen: false, cancellationToken) ?? created;
