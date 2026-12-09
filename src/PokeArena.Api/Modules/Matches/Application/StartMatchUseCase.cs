@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
 using PokeArena.Api.Modules.Matches.Domain;
 using PokeArena.Api.Shared;
 using PokeArena.GameEngine;
@@ -12,7 +13,7 @@ namespace PokeArena.Api.Modules.Matches.Application;
 // DECKS, no listas de cartas: cada jugador entra con el deck que eligió.
 //
 // Orden del flujo:
-// 1. Valida la llave de idempotencia, los jugadores y los decks (sin base).
+// 1. Valida la llave de idempotencia, los jugadores y los decks (StartMatchValidator, sin base).
 // 2. Lee las cartas de cada deck, solo si el deck es de ese jugador.
 // 3. Si la llave ya creó una partida, la devuelve (o rechaza si los datos son otros). Un reintento
 //    nunca vuelve a sortear: devuelve las mismas ubicaciones y el mismo orden.
@@ -29,28 +30,47 @@ namespace PokeArena.Api.Modules.Matches.Application;
 //
 // Ningún dato del cliente participa: las ubicaciones salen del catálogo, las cartas de los decks
 // guardados y el azar del generador del servidor (IGameRandom).
-public sealed class StartMatchUseCase(IMatchRepository matches, IGameEngine engine, TimeProvider clock)
+//
+// EXCEPCIONES Y LOGS (ADR-008). Los rechazos de negocio son DomainError y dejan una línea de nivel
+// Information con su código. Si el MOTOR falla (paso 5), la falla se registra UNA vez como Error,
+// con la excepción, y se convierte en un rechazo: el emparejamiento devuelve a los dos jugadores a
+// la búsqueda con un mensaje, en vez de dejarlos esperando una partida que no se puede crear.
+// Cualquier otra excepción (por ejemplo, PostgreSQL caído) no se atrapa: sube a quien llamó.
+public sealed class StartMatchUseCase(
+    IMatchRepository matches,
+    IGameEngine engine,
+    TimeProvider clock,
+    ILogger<StartMatchUseCase> logger)
 {
+    // Punto de entrada: ejecuta el flujo y deja una línea de log con el resultado.
     public async Task<StartMatchResult> ExecuteAsync(
         StartMatchCommand command,
         CancellationToken cancellationToken)
     {
+        var result = await ExecuteCoreAsync(command, cancellationToken);
+
+        if (result.Error is { } error)
+            logger.LogInformation(
+                "Inicio de partida rechazado: {ErrorCode} (campo {Field}).", error.Code, error.Field);
+        else if (result.IsReplay)
+            logger.LogInformation(
+                "Reintento de iniciar partida: la llave ya había creado la partida {MatchId}.", result.Match!.Id);
+        else
+            logger.LogInformation(
+                "Partida {MatchId} creada entre {PlayerId} y {RivalPlayerId}; empieza a las {StartsAt}.",
+                result.Match!.Id, result.Match.ChallengerPlayerId, result.Match.OpponentPlayerId, result.Match.StartsAt);
+
+        return result;
+    }
+
+    private async Task<StartMatchResult> ExecuteCoreAsync(
+        StartMatchCommand command,
+        CancellationToken cancellationToken)
+    {
         // ---- PASO 1. Datos de entrada ----
-        if (string.IsNullOrWhiteSpace(command.IdempotencyKey))
-            return Failed(DomainError.Validation(
-                "missing-idempotency-key",
-                "Se requiere una llave de idempotencia para crear la partida.",
-                "idempotencyKey"));
-        if (command.ChallengerPlayerId == Guid.Empty)
-            return Failed(DomainError.Validation("invalid-player", "El jugador desafiante no es válido.", "challengerPlayerId"));
-        if (command.OpponentPlayerId == Guid.Empty)
-            return Failed(DomainError.Validation("invalid-player", "El rival no es válido.", "opponentPlayerId"));
-        if (command.OpponentPlayerId == command.ChallengerPlayerId)
-            return Failed(DomainError.Validation("invalid-opponent", "Un jugador no puede iniciar una partida contra sí mismo.", "opponentPlayerId"));
-        if (command.ChallengerDeckId == Guid.Empty)
-            return Failed(DomainError.Validation("deck-required", "Falta el deck del desafiante.", "challengerDeckId"));
-        if (command.OpponentDeckId == Guid.Empty)
-            return Failed(DomainError.Validation("deck-required", "Falta el deck del rival.", "opponentDeckId"));
+        var validation = StartMatchValidator.Validate(command);
+        if (validation.Error is { } invalid)
+            return Failed(invalid);
 
         // ---- PASO 2. Cartas de cada deck (solo si es del jugador) ----
         var challengerCards = await matches.FindDeckCardIdsAsync(
@@ -128,10 +148,20 @@ public sealed class StartMatchUseCase(IMatchRepository matches, IGameEngine engi
         }
         catch (ArgumentException exception)
         {
+            // La preparación no sirve (MatchPreparationException) o el motor rechazó sus datos:
+            // es una falla del motor, no del jugador. Se registra y no se guarda nada.
+            logger.LogError(
+                exception,
+                "La preparación de la partida con la llave {IdempotencyKey} no es válida.",
+                command.IdempotencyKey);
             return Failed(DomainError.Validation("invalid-match-state", exception.Message));
         }
-        catch (Exception)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
+            logger.LogError(
+                exception,
+                "El motor de juego no pudo preparar la partida con la llave {IdempotencyKey}.",
+                command.IdempotencyKey);
             return Failed(DomainError.Unavailable("game-engine-unavailable", "El motor de juego no pudo preparar la partida."));
         }
 

@@ -10,6 +10,9 @@ namespace PokeArena.Api.Modules.Matchmaking.Application;
 // - si la búsqueda sigue en espera, queda cancelada y ya nunca se empareja;
 // - si ya se eligió rival (se está creando la partida) o ya tiene partida, la salida se
 //   rechaza e indica la partida asignada.
+//
+// Logs (ADR-008): la salida y cada rechazo dejan una línea de nivel Information; los rechazos
+// con su código, igual que el resto de los casos de uso.
 public sealed class CancelMatchSearchUseCase(
     IMatchSearchRepository searches,
     TimeProvider clock,
@@ -17,9 +20,21 @@ public sealed class CancelMatchSearchUseCase(
 {
     public async Task<MatchSearchResult> ExecuteAsync(string? subject, CancellationToken cancellationToken)
     {
-        if (!Guid.TryParse(subject, out var playerId))
-            return MatchSearchResult.Failed(MatchmakingErrors.NotAPlayer());
+        var result = await ExecuteCoreAsync(subject, cancellationToken);
 
+        if (result.Error is { } error)
+            logger.LogInformation("Salida de la búsqueda rechazada: {ErrorCode}.", error.Code);
+
+        return result;
+    }
+
+    private async Task<MatchSearchResult> ExecuteCoreAsync(string? subject, CancellationToken cancellationToken)
+    {
+        var player = MatchmakingValidator.Player(subject);
+        if (player.Error is { } invalid)
+            return MatchSearchResult.Failed(invalid);
+
+        var playerId = player.Value!.PlayerId;
         var now = clock.GetUtcNow();
         await using var scope = await searches.BeginPlayerScopeAsync(playerId, cancellationToken);
 
@@ -44,13 +59,19 @@ public sealed class CancelMatchSearchUseCase(
 
         // Si el jugador ya había dejado de consultar, la búsqueda estaba vencida: se registra
         // como expirada. Si no, queda cancelada.
-        if (open.IsInactive(now))
+        var expired = open.IsInactive(now);
+        if (expired)
             open.Expire(now);
         else
             open.Cancel(now);
 
         await scope.CommitAsync(cancellationToken);
-        logger.LogInformation("El jugador {PlayerId} salió de la búsqueda {SearchId}.", playerId, open.Id);
+        if (expired)
+            logger.LogInformation(
+                "El jugador {PlayerId} salió de la búsqueda {SearchId}, que ya había vencido por inactividad.",
+                playerId, open.Id);
+        else
+            logger.LogInformation("El jugador {PlayerId} salió de la búsqueda {SearchId}.", playerId, open.Id);
         return MatchSearchResult.Ok(MatchSearchView.From(open, now));
     }
 }

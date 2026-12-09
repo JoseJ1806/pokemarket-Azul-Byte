@@ -10,6 +10,11 @@ namespace PokeArena.Api.Modules.Matchmaking.Http;
 // Traduce cada solicitud a una llamada al caso de uso y el resultado a una respuesta HTTP.
 // NO contiene reglas de negocio. Todas las rutas exigen sesión: el jugador sale del token.
 //
+// Errores: los rechazos de negocio salen como ProblemDetails con su código (ProblemResults). Un
+// cuerpo JSON mal formado (por ejemplo, un deckId que no es un GUID) lo responde el manejador
+// global como 400 invalid-request, y un error inesperado como 500 internal-error con su
+// identificador de correlación (ADR-008). Aquí no hay try/catch.
+//
 // POST   /api/me/match-search   Busca partida con un deck: { "deckId": "..." }.
 //                               201 si se abrió la búsqueda, 200 si ya estaba abierta con
 //                               ese deck (doble clic, otra pestaña o reintento).
@@ -31,20 +36,23 @@ public static class MatchmakingEndpoints
             .Produces<MatchSearchResponse>(StatusCodes.Status200OK)
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status404NotFound)
-            .ProducesProblem(StatusCodes.Status409Conflict);
+            .ProducesProblem(StatusCodes.Status409Conflict)
+            .ProducesProblem(StatusCodes.Status500InternalServerError);
 
         group.MapGet(string.Empty, GetAsync)
             .WithName("GetMyMatchSearch")
             .WithSummary("Consulta el estado de la búsqueda de partida.")
             .Produces<MatchSearchResponse>(StatusCodes.Status200OK)
-            .ProducesProblem(StatusCodes.Status404NotFound);
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status500InternalServerError);
 
         group.MapDelete(string.Empty, CancelAsync)
             .WithName("CancelMyMatchSearch")
             .WithSummary("Sale de la búsqueda de partida.")
             .Produces<MatchSearchResponse>(StatusCodes.Status200OK)
             .ProducesProblem(StatusCodes.Status404NotFound)
-            .ProducesProblem(StatusCodes.Status409Conflict);
+            .ProducesProblem(StatusCodes.Status409Conflict)
+            .ProducesProblem(StatusCodes.Status500InternalServerError);
 
         return app;
     }

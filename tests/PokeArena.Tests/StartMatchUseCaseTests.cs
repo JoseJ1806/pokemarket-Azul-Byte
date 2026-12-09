@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using PokeArena.Api.Modules.Matches.Application;
 using PokeArena.Api.Modules.Matches.Domain;
 using PokeArena.GameEngine;
@@ -213,17 +215,45 @@ public sealed class StartMatchUseCaseTests
         Assert.Equal("idempotency-key-conflict", conflict.Error?.Code);
     }
 
-    // ERROR: si la preparación falla a mitad del proceso, no queda ninguna partida.
+    // ERROR: si la preparación falla a mitad del proceso, no queda ninguna partida. La falla del
+    // motor no se traga en silencio: queda UN log de nivel Error con la excepción (ADR-008).
     [Fact]
-    public async Task EngineFailure_ReturnsUnavailableAndDoesNotCommit()
+    public async Task EngineFailure_ReturnsUnavailable_IsLoggedOnceAsError_AndDoesNotCommit()
     {
         var repository = NewRepository();
-        var useCase = new StartMatchUseCase(repository, new FailingGameEngine(), new FixedClock(Now));
+        var logs = new RecordingLoggerProvider();
+        var useCase = new StartMatchUseCase(
+            repository, new FailingGameEngine(), new FixedClock(Now), logs.LoggerFor<StartMatchUseCase>());
 
         var result = await useCase.ExecuteAsync(Command("match-key-12"), CancellationToken.None);
 
         Assert.Equal("game-engine-unavailable", result.Error?.Code);
         Assert.False(repository.Committed);
+        var error = Assert.Single(logs.Entries, entry => entry.Level == LogLevel.Error);
+        Assert.IsType<InvalidOperationException>(error.Exception);
+        Assert.Equal("match-key-12", error["IdempotencyKey"]);
+        var rejection = Assert.Single(logs.Entries, entry => entry.Level == LogLevel.Information);
+        Assert.Equal("game-engine-unavailable", rejection["ErrorCode"]);
+    }
+
+    // ÉXITO: crear la partida deja una línea con la partida y los dos jugadores, nunca el orden de
+    // los decks ni la mano inicial.
+    [Fact]
+    public async Task CreatingTheMatch_LogsTheMatchAndPlayers_WithoutTheDeckOrder()
+    {
+        var repository = NewRepository();
+        var logs = new RecordingLoggerProvider();
+        var useCase = new StartMatchUseCase(
+            repository, new MatchEngine(new SystemGameRandom()), new FixedClock(Now), logs.LoggerFor<StartMatchUseCase>());
+
+        var result = await useCase.ExecuteAsync(Command("match-key-14"), CancellationToken.None);
+
+        var created = Assert.Single(logs.Entries);
+        Assert.Equal(LogLevel.Information, created.Level);
+        Assert.Equal(result.Match!.Id, created["MatchId"]);
+        Assert.Equal(Challenger, created["PlayerId"]);
+        Assert.Equal(Opponent, created["RivalPlayerId"]);
+        Assert.DoesNotContain(result.Match.ChallengerDeckOrder, created.Message);
     }
 
     // ERROR: una preparación incompleta (por ejemplo, un deck barajado al que le falta una carta)
@@ -232,7 +262,8 @@ public sealed class StartMatchUseCaseTests
     public async Task AnIncompletePreparation_IsRejected_AndNothingIsSaved()
     {
         var repository = NewRepository();
-        var useCase = new StartMatchUseCase(repository, new IncompleteGameEngine(), new FixedClock(Now));
+        var useCase = new StartMatchUseCase(
+            repository, new IncompleteGameEngine(), new FixedClock(Now), NullLogger<StartMatchUseCase>.Instance);
 
         var result = await useCase.ExecuteAsync(Command("match-key-13"), CancellationToken.None);
 
@@ -242,7 +273,7 @@ public sealed class StartMatchUseCaseTests
     }
 
     private static StartMatchUseCase NewUseCase(FakeMatchRepository repository, IGameRandom random) =>
-        new(repository, new MatchEngine(random), new FixedClock(Now));
+        new(repository, new MatchEngine(random), new FixedClock(Now), NullLogger<StartMatchUseCase>.Instance);
 
     private static StartMatchCommand Command(
         string key,

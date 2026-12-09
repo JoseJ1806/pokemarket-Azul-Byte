@@ -123,7 +123,7 @@ public sealed class MatchSearch
     {
         var retry = Status == MatchSearchStatus.Pairing && PairingId == pairingId;
         if (Status != MatchSearchStatus.Waiting && !retry)
-            throw new InvalidOperationException($"No se puede emparejar una búsqueda en estado {Status}.");
+            throw new MatchSearchTransitionException(Id, Status, "emparejar");
 
         Status = MatchSearchStatus.Pairing;
         PairingId = pairingId;
@@ -141,9 +141,10 @@ public sealed class MatchSearch
         Notice = notice;
     }
 
+    // RNF-INT-05: una transición no permitida se rechaza con MatchSearchTransitionException.
     private void RequireStatus(MatchSearchStatus expected, string action)
     {
         if (Status != expected)
-            throw new InvalidOperationException($"No se puede {action} una búsqueda en estado {Status}.");
+            throw new MatchSearchTransitionException(Id, Status, action);
     }
 }

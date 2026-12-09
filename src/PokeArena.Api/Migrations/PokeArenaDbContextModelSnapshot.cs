@@ -429,9 +429,6 @@ namespace PokeArena.Api.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<Guid>("CurrentTurnPlayerId")
-                        .HasColumnType("uuid");
-
                     b.Property<string>("FinishReason")
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
