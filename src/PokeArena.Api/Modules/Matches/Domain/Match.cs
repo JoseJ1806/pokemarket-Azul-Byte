@@ -114,13 +114,27 @@ public sealed class Match
 
     public bool IsFinished => Status == MatchRules.FinishedStatus;
 
-    public bool HasPlayer(Guid playerId) =>
-        playerId == ChallengerPlayerId || playerId == OpponentPlayerId;
+    public bool HasPlayer(Guid playerId) => Progress().HasPlayer(playerId);
 
-    public bool IsChallenger(Guid playerId) => playerId == ChallengerPlayerId;
+    public bool IsChallenger(Guid playerId) => Progress().IsChallenger(playerId);
 
-    public Guid RivalOf(Guid playerId) =>
-        playerId == ChallengerPlayerId ? OpponentPlayerId : ChallengerPlayerId;
+    public Guid RivalOf(Guid playerId) => Progress().RivalOf(playerId);
+
+    // Los jugadores, el estado y el resultado, sin la preparación (ADR-010).
+    public MatchProgress Progress() =>
+        new(
+            Id,
+            ChallengerPlayerId,
+            OpponentPlayerId,
+            Status,
+            Stake,
+            StartsAt,
+            FinishedAt,
+            FinishReason,
+            WinnerPlayerId,
+            LoserPlayerId,
+            RewardCardId,
+            RewardCubes);
 
     // ---- Lectura de la preparación ----
 
@@ -161,22 +175,8 @@ public sealed class Match
     }
 
     // Lo que cambia para un jugador con el resultado (#136), o null si la partida sigue en curso.
-    public PlayerSettlement? SettlementFor(Guid playerId)
-    {
-        if (!IsFinished || !HasPlayer(playerId))
-            return null;
-
-        if (WinnerPlayerId == playerId)
-            return new PlayerSettlement(
-                playerId, MatchOutcome.Won, MatchRewardRules.EloForWin, Stake, RewardCubes, RewardCardId);
-
-        if (LoserPlayerId == playerId)
-            return new PlayerSettlement(
-                playerId, MatchOutcome.Lost, MatchRewardRules.EloForLoss, -Stake, 0, null);
-
-        // Empate: solo su punto de Elo, sin cubos ni carta.
-        return new PlayerSettlement(playerId, MatchOutcome.Draw, MatchRewardRules.EloForDraw, 0, 0, null);
-    }
+    // La regla vive en MatchProgress.
+    public PlayerSettlement? SettlementFor(Guid playerId) => Progress().SettlementFor(playerId);
 
     // Lo que cambia para los dos jugadores, en orden fijo (desafiante y rival).
     public IReadOnlyList<PlayerSettlement> Settlements() =>

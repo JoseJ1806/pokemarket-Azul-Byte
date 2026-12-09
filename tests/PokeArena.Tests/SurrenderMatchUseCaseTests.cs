@@ -119,10 +119,19 @@ public sealed class SurrenderMatchUseCaseTests
             repository,
             new FixedRandom(randomNumbers),
             TimeProvider.System,
-            new MatchViewReader(repository, TimeProvider.System),
+            new MatchViewReader(repository, new MatchBoardSource(repository, new NoBoardCache()), TimeProvider.System),
             NullLogger<SurrenderMatchUseCase>.Instance);
 
     private static FakeRepository NewRepository() => new(MatchRewardRulesTests.NewMatch());
+
+    // Una caché que nunca tiene nada: el tablero se arma siempre desde el repositorio falso.
+    private sealed class NoBoardCache : IMatchBoardCache
+    {
+        public Task<MatchBoardData?> GetAsync(Guid matchId, CancellationToken cancellationToken) =>
+            Task.FromResult<MatchBoardData?>(null);
+
+        public Task SetAsync(MatchBoardData board, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
 
     private sealed class FixedRandom(params int[] numbers) : IRandomSource
     {
@@ -138,18 +147,25 @@ public sealed class SurrenderMatchUseCaseTests
         public HashSet<(Guid Player, int Card)> Owned { get; } = [];
         public int Commits { get; private set; }
 
-        public Task<Match?> FindAsync(Guid matchId, CancellationToken cancellationToken) =>
-            Task.FromResult(matchId == Match.Id ? Match : null);
+        public Task<MatchProgress?> FindProgressAsync(Guid matchId, CancellationToken cancellationToken) =>
+            Task.FromResult(matchId == Match.Id ? Match.Progress() : null);
+
+        public Task<MatchBoardData?> FindBoardDataAsync(Guid matchId, CancellationToken cancellationToken)
+        {
+            if (matchId != Match.Id)
+                return Task.FromResult<MatchBoardData?>(null);
+
+            var setup = Match.ReadSetup();
+            var cards = setup.ChallengerDeckOrder.Concat(setup.OpponentDeckOrder)
+                .Select(cardId => new MatchCardView(cardId, $"C-{cardId}", $"Carta {cardId}", 1, 1, "Agua", "Común", null, null, null))
+                .ToList();
+            return Task.FromResult<MatchBoardData?>(new MatchBoardData(
+                Match.Id, Match.ReadLocations(), setup.ChallengerDeckOrder, setup.OpponentDeckOrder, cards));
+        }
 
         public Task<RewardCardSummary?> FindCardAsync(int cardId, CancellationToken cancellationToken) =>
             Task.FromResult<RewardCardSummary?>(new RewardCardSummary(cardId, $"Carta {cardId}", "Rara", null));
 
-        public Task<IReadOnlyDictionary<int, MatchCardView>> FindCardsAsync(
-            IReadOnlyCollection<int> cardIds,
-            CancellationToken cancellationToken) =>
-            Task.FromResult<IReadOnlyDictionary<int, MatchCardView>>(cardIds.ToDictionary(
-                cardId => cardId,
-                cardId => new MatchCardView(cardId, $"C-{cardId}", $"Carta {cardId}", 1, 1, "Agua", "Común", null, null, null)));
 
         public Task<IMatchFinishScope> BeginFinishAsync(Guid matchId, CancellationToken cancellationToken) =>
             Task.FromResult<IMatchFinishScope>(new Scope(this, matchId == Match.Id ? Match : null));

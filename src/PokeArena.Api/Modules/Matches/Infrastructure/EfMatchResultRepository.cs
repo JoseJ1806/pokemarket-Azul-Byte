@@ -27,8 +27,46 @@ public sealed class EfMatchResultRepository(
     PokeArenaDbContext db,
     ICatalogCache catalogCache) : IMatchResultRepository
 {
-    public Task<Match?> FindAsync(Guid matchId, CancellationToken cancellationToken) =>
-        db.Matches.AsNoTracking().SingleOrDefaultAsync(match => match.Id == matchId, cancellationToken);
+    // Solo las columnas que cambian (estado y resultado), sin las columnas jsonb de la preparación:
+    // es la lectura que se hace en cada consulta de la partida (ADR-010).
+    public Task<MatchProgress?> FindProgressAsync(Guid matchId, CancellationToken cancellationToken) =>
+        db.Matches.AsNoTracking()
+            .Where(match => match.Id == matchId)
+            .Select(match => new MatchProgress(
+                match.Id,
+                match.ChallengerPlayerId,
+                match.OpponentPlayerId,
+                match.Status,
+                match.Stake,
+                match.StartsAt,
+                match.FinishedAt,
+                match.FinishReason,
+                match.WinnerPlayerId,
+                match.LoserPlayerId,
+                match.RewardCardId,
+                match.RewardCubes))
+            .SingleOrDefaultAsync(cancellationToken);
+
+    // Los datos fijos del tablero, cuando la caché no los tiene: la fila de la partida y UNA
+    // consulta con las cartas de los dos decks.
+    public async Task<MatchBoardData?> FindBoardDataAsync(Guid matchId, CancellationToken cancellationToken)
+    {
+        var match = await db.Matches.AsNoTracking()
+            .SingleOrDefaultAsync(item => item.Id == matchId, cancellationToken);
+        if (match is null)
+            return null;
+
+        var setup = match.ReadSetup();
+        var cardIds = setup.ChallengerDeckOrder.Concat(setup.OpponentDeckOrder).Distinct().ToList();
+        var cards = await FindCardsAsync(cardIds, cancellationToken);
+
+        return new MatchBoardData(
+            match.Id,
+            match.ReadLocations(),
+            setup.ChallengerDeckOrder,
+            setup.OpponentDeckOrder,
+            cards.Values.OrderBy(card => card.CardId).ToList());
+    }
 
     public Task<RewardCardSummary?> FindCardAsync(int cardId, CancellationToken cancellationToken) =>
         db.Cards.AsNoTracking()
@@ -36,8 +74,8 @@ public sealed class EfMatchResultRepository(
             .Select(card => new RewardCardSummary(card.Id, card.Name, card.Rarity, card.ThumbnailUrl))
             .SingleOrDefaultAsync(cancellationToken);
 
-    // Una sola consulta para todas las cartas visibles del tablero (US #129).
-    public async Task<IReadOnlyDictionary<int, MatchCardView>> FindCardsAsync(
+    // Una sola consulta para varias cartas del catálogo, por id.
+    private async Task<IReadOnlyDictionary<int, MatchCardView>> FindCardsAsync(
         IReadOnlyCollection<int> cardIds,
         CancellationToken cancellationToken)
     {
